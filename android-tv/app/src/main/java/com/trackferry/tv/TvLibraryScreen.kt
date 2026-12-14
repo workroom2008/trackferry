@@ -30,9 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -107,6 +105,12 @@ internal class TvBrowseState {
     /** Which album and which singer the entries put on next; they move on with every press. */
     var albumTurn by mutableIntStateOf(0)
     var artistTurn by mutableIntStateOf(0)
+
+    /** 首页最下方「全部歌曲」：只留当前这一页 50 首，翻页才换。 */
+    var allSort by mutableStateOf("added")
+    var allPage by mutableIntStateOf(1)
+    var allSongs by mutableStateOf<TrackCatalog?>(null)
+    var allSortLoaded = ""
 
     fun closeCollection() {
         collection = null
@@ -261,7 +265,8 @@ internal fun TvLibraryScreen(
                     else -> Catalog(nas, state, gutter, short, maxHeight, busy, starting, player, now, navFocus,
                         playEntry = ::playEntry, more = { state.discoverFocus = 0; state.discover = it }, open = ::open,
                         startPicks = { playEntry(Discover.Picks) }, playPick = { i -> state.shelf?.picks?.let { play(it, i, drift = true) } },
-                        search = { land(TvSection.Search) })
+                        search = { land(TvSection.Search) }, playSongs = { list, i -> play(list, i) },
+                        playRandom = { playList(Collection("曲库随机播放", "library_random"), "library_random") })
                 }
             }
             if (!atHome) NowCapsule(player, nas, gutter, now)
@@ -273,7 +278,7 @@ internal fun TvLibraryScreen(
 internal fun StageNav(label: String, glyph: TvGlyph, modifier: Modifier = Modifier, selected: Boolean = false, onClick: () -> Unit) {
     val shape = RoundedCornerShape(24.dp)
     var focused by remember { mutableStateOf(false) }
-    Surface(onClick = onClick, modifier = modifier.onFocusChanged { focused = it.isFocused }
+    Surface(onClick = onClick, modifier = modifier.tapToClick(onClick = onClick).onFocusChanged { focused = it.isFocused }
         .then(if (selected || focused) Modifier.border(1.dp, StageGlass, shape) else Modifier),
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(containerColor = if (selected) Glass else Color.Transparent, focusedContainerColor = Color.White.copy(alpha = .14f)),
@@ -296,7 +301,8 @@ private fun Catalog(
     nas: NasConnection, state: TvBrowseState, gutter: Dp, short: Boolean, height: Dp, busy: Boolean, starting: String?,
     player: Player, now: () -> Unit, navFocus: FocusRequester,
     playEntry: (Discover) -> Unit, more: (Discover) -> Unit, open: (Collection) -> Unit, startPicks: () -> Unit,
-    playPick: (Int) -> Unit, search: () -> Unit,
+    playPick: (Int) -> Unit, search: () -> Unit, playSongs: (List<NasTrack>, Int) -> Unit,
+    playRandom: () -> Unit,
 ) {
     val shelf = state.shelf
     val picks = shelf?.picks.orEmpty()
@@ -386,12 +392,65 @@ private fun Catalog(
                 val settle = rememberCoroutineScope()
                 LazyRow(Modifier.fillMaxWidth().focusRestorer().focusGroup(), state = row, contentPadding = PaddingValues(horizontal = gutter, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                    itemsIndexed(picks, key = { i, t -> "${t.id}/$i" }) { i, track ->
+                    keyedItemsIndexed(picks, key = { i, t -> "${t.id}/$i" }) { i, track ->
                         PickCard(nas, track, if (short) 104.dp else 138.dp, Modifier.then(if (i == at) Modifier.focusRequester(pickFocus) else Modifier)
                             .onFocusChanged { if (it.isFocused) { state.focus = CatalogFocus("pick", i); if (i == 0) settle.launch { row.animateScrollToItem(0) } } }) { playPick(i) }
                     }
                 }
             }
+        }
+        allSongsRows(nas, state, gutter, heading, playSongs, playRandom, starting != null || busy)
+    }
+}
+
+/**
+ * 首页最下方「全部歌曲」：与网页同一份服务端分页，一页 50 首，遥控器往下翻到底是翻页按钮。
+ * 几万首的曲库也只有这一页在内存里。
+ */
+private fun androidx.compose.foundation.lazy.LazyListScope.allSongsRows(
+    nas: NasConnection, state: TvBrowseState, gutter: Dp, heading: androidx.compose.ui.unit.TextUnit,
+    playSongs: (List<NasTrack>, Int) -> Unit,
+    playRandom: () -> Unit, busy: Boolean,
+) {
+    item("all-head") {
+        var failed by remember { mutableStateOf("") }
+        LaunchedEffect(state.allSort, state.allPage) {
+            val shown = state.allSongs
+            if (shown != null && shown.page == state.allPage && state.allSort == state.allSortLoaded) return@LaunchedEffect
+            failed = ""
+            try {
+                val sort = state.allSort
+                state.allSongs = withContext(Dispatchers.IO) { nas.allTracks(state.allPage, sort) }
+                state.allSortLoaded = sort
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { failed = e.tvMessage("读不到全部歌曲") }
+        }
+        val data = state.allSongs
+        Row(Modifier.fillMaxWidth().padding(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            ShelfHeading("全部歌曲", when {
+                failed.isNotBlank() -> failed
+                data == null -> "正在读取…"
+                else -> "%,d 首 · 第 %d / %d 页".format(data.total, data.page, data.pages)
+            }, heading, Modifier.weight(1f))
+            TvButton("最近收录", selected = state.allSort != "name") { if (state.allSort == "name") { state.allSort = "added"; state.allPage = 1 } }
+            TvButton("歌名", selected = state.allSort == "name") { if (state.allSort != "name") { state.allSort = "name"; state.allPage = 1 } }
+            TvButton("随机播放", enabled = !busy && !data?.items.isNullOrEmpty(), onClick = playRandom)
+            TvButton("播放本页", enabled = !busy && !data?.items.isNullOrEmpty()) { data?.items?.let { playSongs(it, 0) } }
+        }
+    }
+    val data = state.allSongs ?: return
+    val first = (data.page - 1) * 50
+    keyedItemsIndexed(data.items, key = { i, t -> "all/${data.page}/${t.id}/$i" }) { i, track ->
+        TvTrackRow(nas, track, Modifier.padding(horizontal = gutter), index = first + i + 1) { playSongs(data.items, i) }
+    }
+    if (data.pages > 1) item("all-pager") {
+        Row(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (data.pages > 10) TvButton("前翻 10 页", enabled = data.page > 1) { state.allPage = (data.page - 10).coerceAtLeast(1) }
+            TvButton("上一页", enabled = data.page > 1) { state.allPage = data.page - 1 }
+            Text("第 ${data.page} / ${data.pages} 页", color = Muted, fontSize = 15.sp)
+            TvButton("下一页", enabled = data.page < data.pages) { state.allPage = data.page + 1 }
+            if (data.pages > 10) TvButton("后翻 10 页", enabled = data.page < data.pages) { state.allPage = (data.page + 10).coerceAtMost(data.pages) }
         }
     }
 }
@@ -422,7 +481,7 @@ private fun HomeHero(player: Player, nas: NasConnection, picks: List<NasTrack>, 
             var focused by remember { mutableStateOf(false) }
             val breath = rememberBreath(playback.playing)
             Surface(onClick = if (active) open else startPicks, enabled = active || picks.isNotEmpty(),
-                modifier = Modifier.size(side).rise(arrive, 0).graphicsLayer { val b = breath.floatValue; scaleX = b; scaleY = b }
+                modifier = Modifier.tapToClick(enabled = active || picks.isNotEmpty(), onClick = if (active) open else startPicks).size(side).rise(arrive, 0).graphicsLayer { val b = breath.floatValue; scaleX = b; scaleY = b }
                     .focusRequester(focus).onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() },
                 shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(20.dp)),
                 colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.Transparent, disabledContainerColor = Color.Transparent),
@@ -485,7 +544,7 @@ private fun HomeHero(player: Player, nas: NasConnection, picks: List<NasTrack>, 
                             }
                         }
                         GlyphButton("上一首", TvGlyph.Previous, size = if (short) 40.dp else 48.dp, enabled = player.hasPreviousMediaItem()) { player.seekToPreviousMediaItem() }
-                        GlyphButton("下一首", TvGlyph.Next, size = if (short) 40.dp else 48.dp, enabled = player.hasNextMediaItem()) { player.seekToNextMediaItem() }
+                        GlyphButton("下一首", TvGlyph.Next, size = if (short) 40.dp else 48.dp, enabled = player.hasNextMediaItem()) { TvOrder.next(player) }
                         PillButton("歌词", TvGlyph.Lyrics, short = short, onClick = open)
                     } else {
                         PillButton("随便听听", TvGlyph.Play, primary = true, enabled = picks.isNotEmpty(), short = short, onClick = startPicks)
@@ -518,7 +577,7 @@ private fun PickCard(nas: NasConnection, track: NasTrack, side: Dp, modifier: Mo
     val bitmap = rememberSongArt(nas, track.cover, track.title, track.artist, track.album)
     var focused by remember { mutableStateOf(false) }
     Column(Modifier.width(side), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Surface(onClick = play, modifier = modifier.size(side).onFocusChanged { focused = it.isFocused },
+        Surface(onClick = play, modifier = modifier.tapToClick(onClick = play).size(side).onFocusChanged { focused = it.isFocused },
             shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
             colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.Transparent),
             scale = ClickableSurfaceDefaults.scale(focusedScale = 1.08f, pressedScale = .98f),
@@ -557,7 +616,7 @@ private fun EntryTile(nas: NasConnection, kind: Discover, line: String, covers: 
     val near = animateFloatAsState(if (focused) 1.08f else 1f, tween(700), label = "entry cover")
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     Surface(onClick = play, enabled = enabled,
-        modifier = Modifier.weight(1f).fillMaxHeight().focusRequester(focus).onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() },
+        modifier = Modifier.tapToClick(enabled = enabled, onClick = play).weight(1f).fillMaxHeight().focusRequester(focus).onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() },
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(containerColor = base, focusedContainerColor = base, disabledContainerColor = base.copy(alpha = .6f)),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.045f, pressedScale = .985f),
@@ -587,7 +646,7 @@ private fun EntryTile(nas: NasConnection, kind: Discover, line: String, covers: 
     }
     var moreFocused by remember { mutableStateOf(false) }
     Surface(onClick = more, enabled = enabled,
-        modifier = Modifier.width(if (short) 52.dp else 64.dp).fillMaxHeight().onFocusChanged { moreFocused = it.isFocused; if (it.isFocused) onFocus() },
+        modifier = Modifier.tapToClick(enabled = enabled, onClick = more).width(if (short) 52.dp else 64.dp).fillMaxHeight().onFocusChanged { moreFocused = it.isFocused; if (it.isFocused) onFocus() },
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(containerColor = base.copy(alpha = .55f), focusedContainerColor = base, disabledContainerColor = base.copy(alpha = .3f)),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f, pressedScale = .97f),
@@ -638,7 +697,7 @@ private fun PlaylistShelf(nas: NasConnection, lists: List<Collection>, loading: 
                 val settle = rememberCoroutineScope()
                 val width = (maxWidth - gap * 5) / 5.4f
                 LazyRow(Modifier.fillMaxSize().focusRestorer().focusGroup(), state = row, horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    itemsIndexed(lists, key = { _, it -> "${it.source}/${it.id}" }) { i, item ->
+                    keyedItemsIndexed(lists, key = { _, it -> "${it.source}/${it.id}" }) { i, item ->
                         ListCard(nas, item, i, wide = false, short = short, modifier = Modifier.width(width).fillMaxHeight()
                             .then(if (i == at) Modifier.focusRequester(focus) else Modifier).onFocusChanged { if (it.isFocused) { keep(i); if (i == 0) settle.launch { row.animateScrollToItem(0) } } }) { open(item) }
                     }
@@ -723,7 +782,7 @@ private fun DiscoverPage(
             LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize().focusRestorer(), state = grid,
                 contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                itemsIndexed(picks, key = { i, t -> "${t.id}/$i" }) { i, track ->
+                keyedItemsIndexed(picks, key = { i, t -> "${t.id}/$i" }) { i, track ->
                     val here = current.mediaId?.split('/')?.getOrNull(1) == track.id.toString()
                     TvTrackRow(nas, track, Modifier.then(if (i == restore) Modifier.focusRequester(first) else Modifier)
                         .onFocusChanged { if (it.isFocused) state.discoverFocus = i }, index = i + 1, current = here, playing = here && current.playing) { play(picks, i) }
@@ -733,7 +792,7 @@ private fun DiscoverPage(
             LazyVerticalGrid(GridCells.Fixed(6), Modifier.fillMaxSize().focusRestorer(), state = grid,
                 contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                itemsIndexed(items, key = { i, c -> "${c.id}/${c.name}/$i" }) { i, item ->
+                keyedItemsIndexed(items, key = { i, c -> "${c.id}/${c.name}/$i" }) { i, item ->
                     CoverCard(nas, item, round = kind == Discover.Artists, Modifier.then(if (i == restore) Modifier.focusRequester(first) else Modifier)
                         .onFocusChanged { if (it.isFocused) state.discoverFocus = i }) { open(item) }
                 }
@@ -746,7 +805,7 @@ private fun DiscoverPage(
 private fun CoverCard(nas: NasConnection, item: Collection, round: Boolean, modifier: Modifier, open: () -> Unit) {
     val bitmap = rememberArtwork(nas, item.cover)
     var focused by remember { mutableStateOf(false) }
-    Surface(onClick = open, modifier = modifier.onFocusChanged { focused = it.isFocused },
+    Surface(onClick = open, modifier = modifier.tapToClick(onClick = open).onFocusChanged { focused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
         colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.White.copy(alpha = .08f)),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f, pressedScale = .99f)) {
@@ -788,7 +847,7 @@ private fun NowCapsule(player: Player, nas: NasConnection, gutter: Dp, open: () 
                 drawLine(Brush.horizontalGradient(listOf(FishLow, FishHigh), inset, inset + w), Offset(inset, y), Offset(inset + w * f, y), 2.dp.toPx())
             }
             .padding(5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Surface(onClick = open, modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused },
+            Surface(onClick = open, modifier = Modifier.tapToClick(onClick = open).weight(1f).onFocusChanged { focused = it.isFocused },
                 shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(26.dp)),
                 colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.White.copy(alpha = .12f)),
                 scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = .99f)) {
@@ -813,7 +872,7 @@ private fun NowCapsule(player: Player, nas: NasConnection, gutter: Dp, open: () 
                     player.play()
                 }
             }
-            GlyphButton("下一首", TvGlyph.Next, size = 38.dp, enabled = player.hasNextMediaItem()) { player.seekToNextMediaItem() }
+            GlyphButton("下一首", TvGlyph.Next, size = 38.dp, enabled = player.hasNextMediaItem()) { TvOrder.next(player) }
         }
     }
 }
@@ -879,7 +938,7 @@ private fun TrackBrowser(
         if (busy) Text("正在读取…", color = Muted, fontSize = 17.sp)
         if (tracks?.isEmpty() == true && !busy) Text("没有可播放的歌曲", color = Muted, fontSize = 17.sp)
         LazyColumn(state = list, modifier = Modifier.focusRestorer(), contentPadding = PaddingValues(vertical = 9.dp, horizontal = 6.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            itemsIndexed(tracks.orEmpty(), key = { i, track -> "${track.id}/$i" }) { i, track ->
+            keyedItemsIndexed(tracks.orEmpty(), key = { i, track -> "${track.id}/$i" }) { i, track ->
                 TvTrackRow(nas, track, Modifier.then(if (i == restore) Modifier.focusRequester(prior) else Modifier).onFocusChanged {
                     if (it.isFocused) state.trackFocus = i
                 }, index = i + 1, current = i == currentIndex, playing = i == currentIndex && playing,

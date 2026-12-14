@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
@@ -18,6 +19,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -185,7 +188,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.bubble(measurer: Te
     val padY = 4.dp.toPx()
     val w = layout.size.width + padX * 2
     val h = layout.size.height + padY * 2
-    val left = (x - w / 2).coerceIn(0f, size.width - w)
+    val left = (x - w / 2).coerceIn(0f, (size.width - w).coerceAtLeast(0f))
     val top = bottom - h
     drawRoundRect(Color(0xEE14202A).copy(alpha = .93f * alpha), Offset(left, top), Size(w, h), CornerRadius(h / 2))
     drawText(layout, topLeft = Offset(left + padX, top + padY), alpha = alpha)
@@ -305,3 +308,19 @@ internal fun SpectrumWave(modifier: Modifier, playing: Boolean, tone: Color = Fi
         }
     })
 }
+
+/**
+ * tv-material 的可点击组件只认遥控器确认键，不接触摸；电视版装在平板、手机或带触屏的盒子上时
+ * 什么都点不动。这里补上点按和长按，遥控器的行为不变。
+ */
+internal fun androidx.compose.ui.Modifier.tapToClick(enabled: Boolean = true, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) =
+    composed {
+        val click by androidx.compose.runtime.rememberUpdatedState(onClick)
+        val long by androidx.compose.runtime.rememberUpdatedState(onLongClick)
+        if (!enabled) this else pointerInput(Unit) {
+            detectTapGestures(
+                onTap = { click() },
+                onLongPress = { long?.invoke() ?: click() },
+            )
+        }
+    }

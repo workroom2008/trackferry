@@ -1,7 +1,8 @@
 import { lookFor } from './Search';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { api, ApiError, shelfList, type ShelfPage, type Album, type Artist, type CatalogPage, type Collection, type Device, type FeiniuInfo, type LibraryStatus, type ListEntry, type ListInfo, type ListSummary, type Missing, type NeteaseMineList, type Playlist, type PlaylistListening, type PlaylistSource, type Shelf, type Track } from '../api';
+import { api, ApiError, shelfList, type ShelfPage, type Album, type Artist, type CatalogPage, type Collection, type Device, type FeiniuInfo, type LibraryStatus, type ListEntry, type ListInfo, type ListSummary, type Missing, type NeteaseMineList, type Playlist, type PlaylistListening, type PlaylistSource, type Shelf, type Track, type UserRecord } from '../api';
+import { useSession } from '../session';
 import { useOnNow } from '../onNow';
 import { Cover } from '../components/Cover';
 import { AcquireQueue, acquireChanged, downloadIcon, useAcquire } from '../components/Acquire';
@@ -25,15 +26,17 @@ import { songPicture, useBackdrop } from '../stage/Stage';
 import './library-catalog.css';
 import { sourceDisplayName, sourceTooltip } from '../route';
 import { useServersSaid } from '../servers-said';
+import { localPlayer } from '../experience';
+import { QueueButton, RandomButton } from '../local-player/PlayerTools';
 
 type Nav = (p: Place, from?: Element | null) => void;
 
 export function Library({ place, devices, navigate }: { place: Place; devices: Device[]; navigate: Nav }) {
-  if (place.kind === 'missing') return <MissingPage navigate={navigate} />;
+  if (place.kind === 'missing' && !localPlayer()) return <MissingPage navigate={navigate} />;
   const props = { devices, navigate };
-  if (place.kind === 'artists' || place.kind === 'albums') return <Catalog kind={place.kind} place={place} {...props} />;
+  if (place.kind === 'artists' || place.kind === 'albums' || place.kind === 'tracks') return <Catalog kind={place.kind} place={place} {...props} />;
   return <>
-    <div className="library-output"><PlaybackTarget devices={devices} /></div>
+    {(!localPlayer() || place.kind) && <div className="library-output">{localPlayer() ? <QueueButton /> : <PlaybackTarget devices={devices} />}</div>}
     {place.kind === 'album' ? <AlbumPage key={place.id} id={place.id!} {...props} />
       : place.kind === 'artist' ? <ArtistPage key={place.id} name={place.id!} {...props} />
       : place.kind === 'favorites' ? <FavoritesPage {...props} />
@@ -344,14 +347,17 @@ function RandomRule({ id, excluded, listening, onChanged, album }: { id: string;
 function PlaylistPage({ guid, devices, navigate }: { guid: string; devices: Device[]; navigate: Nav }) {
   useEffect(() => { keepNext = true; }, []);
   useBackdrop();
+  const { isAdmin } = useSession();
   const [list, setList] = useState<Awaited<ReturnType<typeof api.playlist>> | null>(null);
   const { shown, grow } = useGrow();
   const [q, setQ] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState<'rename' | 'delete' | null>(null);
+  const [editing, setEditing] = useState<'rename' | 'delete' | 'managers' | null>(null);
   const [newName, setNewName] = useState('');
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState('');
+  const [allUsers, setAllUsers] = useState<UserRecord[]>([]);
+  const [pickedMgrs, setPickedMgrs] = useState<number[]>([]);
   const collection = { source: 'playlist' as const, id: guid };
   const from = { collection };
   const load = () => { api.playlist(guid).then((r) => { setList(r); setError(null); }).catch((e) => setError((e as ApiError).message)); };
@@ -360,6 +366,13 @@ function PlaylistPage({ guid, devices, navigate }: { guid: string; devices: Devi
   const key = q.trim().toLowerCase();
   // 一直按条目列：每一行都带着它在歌单里的位置，才能从歌单里移除。
   const mixed = (list?.entries ?? []).filter((e) => !key || `${e.title} ${e.artist} ${e.album ?? ''}`.toLowerCase().includes(key));
+  const canManage = list?.can_manage !== false && (!localPlayer() || !list?.read_only);
+  const openManagers = () => {
+    setEditError('');
+    setPickedMgrs((list?.managers ?? []).map((m) => m.id));
+    setEditing('managers');
+    api.users().then((r) => setAllUsers((r.users ?? []).filter((u) => u.role === 'member' && !u.disabled))).catch((e) => setEditError((e as ApiError).message));
+  };
   const edit = async () => {
     if (saving || !editing) return;
     setSaving(true);
@@ -369,6 +382,11 @@ function PlaylistPage({ guid, devices, navigate }: { guid: string; devices: Devi
         await api.deleteList(guid);
         listsChanged();
         navigate({ page: 'library', kind: 'playlists' });
+      } else if (editing === 'managers') {
+        const r = await api.setListManagers(guid, pickedMgrs);
+        setList((old) => old && { ...old, managers: r.managers });
+        setEditing(null);
+        listsChanged();
       } else {
         const renamed = await api.renameList(guid, newName);
         setList((old) => old && { ...old, name: renamed.name });
@@ -385,32 +403,62 @@ function PlaylistPage({ guid, devices, navigate }: { guid: string; devices: Devi
       {!list && !error && <div className="boot"><span className="spinner" /></div>}
       {list && <>
         <header className="fixed-head list-overview">
-          <EditableListCover id={guid} cover={list.coverId} title={list.name} />
+          {canManage ? <EditableListCover id={guid} cover={list.coverId} title={list.name} /> : <ListCover id={guid} cover={list.coverId} title={list.name} size={600} />}
           <div>
             <p className="fixed-kind">{list.local ? 'TrackFerry 本地歌单' : list.from || '曲库歌单'}</p>
             <div className="list-head"><h1>{list.name}</h1><span className="num">{list.total.toLocaleString('zh-CN')} 首</span>{list.total > 0 && <Play what={list.resume ? { ...from, ref: list.resume.ref, start: list.resume.track_id, at: list.resume.position_ms } : from} title={`歌单${list.name}`} devices={devices} label={list.resume ? '继续播放' : '播放歌单'} />}</div>
+            {list.managers && list.managers.length > 0 && (
+              <p className="list-managers-badge muted">由 {list.managers.map((m) => m.name).join('、')} 管理</p>
+            )}
             {list.resume && <div className="fixed-acts"><small className="muted">上次听到第 {list.resume.index + 1} 首 · {list.resume.title} · {length(list.resume.position_ms)}</small><Play what={{ ...from, ref: list.entries.find((e) => e.state !== 'missing')?.ref }} title={`从头播放${list.name}`} devices={devices} label="从头播放" /></div>}
-            {list.local && <div className="fixed-acts">
-              <button type="button" className="btn btn-quiet btn-small" onClick={() => { setNewName(list.name); setEditError(''); setEditing('rename'); }}>重命名</button>
-              <button type="button" className="btn btn-quiet btn-small" onClick={() => { setEditError(''); setEditing('delete'); }}>删除歌单</button>
-            </div>}
+            <div className="fixed-acts">
+              {list.local && canManage && (
+                <>
+                  <button type="button" className="btn btn-quiet btn-small" onClick={() => { setNewName(list.name); setEditError(''); setEditing('rename'); }}>重命名</button>
+                  <button type="button" className="btn btn-quiet btn-small" onClick={() => { setEditError(''); setEditing('delete'); }}>删除歌单</button>
+                </>
+              )}
+              {isAdmin && !localPlayer() && (
+                <button type="button" className="btn btn-quiet btn-small" onClick={openManagers}>管理者</button>
+              )}
+            </div>
           </div>
         </header>
-        {editing && <Sheet title={editing === 'delete' ? '删除歌单' : '重命名歌单'} onClose={() => { if (!saving) setEditing(null); }}>
+        {editing && <Sheet title={editing === 'delete' ? '删除歌单' : editing === 'managers' ? '歌单管理者' : '重命名歌单'} onClose={() => { if (!saving) setEditing(null); }}>
           <form className="new-list" onSubmit={(e) => { e.preventDefault(); void edit(); }}>
             {editing === 'delete' ? <p>删除「{list.name}」？里面的歌曲会留在曲库和收藏中。</p>
+              : editing === 'managers' ? (
+                <>
+                  <p className="muted">勾选可以删歌、改名、删歌单的家庭成员；不勾选任何成员时所有人都能删改。{!list.local && '注意：该歌单存在曲库服务器上，在对方 App 中直接删歌无法拦截。'}</p>
+                  {allUsers.length === 0 ? <p className="muted">还没有家庭成员，请先在「设置 → 家庭成员」添加。</p> : (
+                    <div className="check-grid">
+                      {allUsers.map((u) => (
+                        <label key={u.id} className="check-item">
+                          <input
+                            type="checkbox"
+                            checked={pickedMgrs.includes(u.id)}
+                            disabled={saving}
+                            onChange={(e) => setPickedMgrs((prev) => e.target.checked ? Array.from(new Set([...prev, u.id])) : prev.filter((id) => id !== u.id))}
+                          />
+                          <span>{u.display_name}（{u.username}）</span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )
               : <label>歌单名称<input value={newName} maxLength={40} onChange={(e) => setNewName(e.target.value)} disabled={saving} /></label>}
             {editError && <p className="field-error" role="alert">{editError}</p>}
             <div className="new-list-actions">
               <button type="button" className="btn btn-small btn-quiet" disabled={saving} onClick={() => setEditing(null)}>取消</button>
-              <button type="submit" className={`btn btn-small ${editing === 'delete' ? 'btn-danger' : 'btn-primary'}`} disabled={saving || editing === 'rename' && !newName.trim()}>{saving ? '正在处理' : editing === 'delete' ? '确认删除' : '保存名称'}</button>
+              <button type="submit" className={`btn btn-small ${editing === 'delete' ? 'btn-danger' : 'btn-primary'}`} disabled={saving || (editing === 'rename' && !newName.trim())}>{saving ? '正在处理' : editing === 'delete' ? '确认删除' : editing === 'managers' ? '保存管理者' : '保存名称'}</button>
             </div>
           </form>
         </Sheet>}
-        <RandomRule id={guid} excluded={!!list.random_excluded} listening={list.listening} onChanged={load} />
+        {canManage && <RandomRule id={guid} excluded={!!list.random_excluded} listening={list.listening} onChanged={load} />}
         {list.entries.some((e) => e.why) && <Notice tone="info" title={`有 ${list.entries.filter((e) => e.why).length} 首刚试过放不了，放的时候会自动跳过`}>多是会员歌，或者平台下架了，别家也找不到。半天后会再试；点那一首可以去搜别的版本，补进曲库也能放。</Notice>}
         {list.total > 30 && <Filter q={q} setQ={setQ} label="在这个歌单里找" />}
-        <MixedEntries entries={mixed.slice(0, shown)} collection={collection} devices={devices} navigate={navigate} list={{ id: guid, name: list.name }} />
+        <MixedEntries entries={mixed.slice(0, shown)} collection={collection} devices={devices} navigate={navigate} list={canManage ? { id: guid, name: list.name } : undefined} />
         {q.trim() && !mixed.length && <p className="muted">这个歌单里没有找到。</p>}
         {shown < mixed.length && <More onMore={grow} />}
         {list.total === 0 && <p className="muted">这个歌单还是空的。</p>}
@@ -420,25 +468,30 @@ function PlaylistPage({ guid, devices, navigate }: { guid: string; devices: Devi
 }
 
 function Front({ devices, navigate }: { devices: Device[]; navigate: Nav }) {
+  // 飞牛音乐的连接状态只有管理员能读；成员不去请求，页面照样显示曲库
+  const { canSettings } = useSession();
   const [shelf, setShelf] = useState<Shelf | null>(() => (keepNext || Date.now() - keptAt < DRAW ? keptShelf : null));
   const fresh = useRef(!shelf);
   const [drawing, setDrawing] = useState(false);
   useEffect(() => { keepNext = false; }, []);
   const [lib, setLib] = useState<LibraryStatus | null>(keptLib);
-  const [fn, setFn] = useState<FeiniuInfo | null>(keptFn);
+  const [fn, setFn] = useState<FeiniuInfo | null>(localPlayer() ? null : keptFn);
   const [error, setError] = useState<string | null>(null);
   const lead = shelf?.newest?.find((a) => a.cover) ?? shelf?.wall?.[0];
   useBackdrop(lead ? songPicture({ title: lead.name, artist: lead.artist, cover: lead.cover }) : undefined);
 
   const [lack, setLack] = useState(0);
-  useEffect(() => { api.missing().then((r) => setLack(r.songs.length)).catch(() => {}); }, []);
+  useEffect(() => { if (!localPlayer()) api.missing().then((r) => setLack(r.songs.length)).catch(() => {}); }, []);
 
   const running = lib?.running ?? false;
   useEffect(() => {
     let on = true;
     const load = async () => {
       try {
-        const [l, f] = await Promise.all([api.library(), api.feiniu()]);
+        const [l, f] = await Promise.all([
+          api.library(),
+          !localPlayer() && canSettings ? api.feiniu().catch(() => null) : Promise.resolve(null),
+        ]);
         if (!on) return;
         setLib(keptLib = l.library);
         setFn(keptFn = f);
@@ -458,7 +511,7 @@ function Front({ devices, navigate }: { devices: Device[]; navigate: Nav }) {
     load();
     const t = setInterval(() => { if (!document.hidden) load(); }, running ? 1500 : 30000);
     return () => { on = false; clearInterval(t); };
-  }, [running]);
+  }, [running, canSettings]);
 
   const redraw = async () => {
     setDrawing(true);
@@ -476,48 +529,49 @@ function Front({ devices, navigate }: { devices: Device[]; navigate: Nav }) {
     }
   };
 
-  if (!lib || !fn) return error ? <Notice tone="error" title={error} /> : <div className="boot"><span className="spinner" /></div>;
+  if (!lib || (!localPlayer() && canSettings && !fn && !error)) return error ? <Notice tone="error" title={error} /> : <div className="boot"><span className="spinner" /></div>;
   const n = (v: number) => v.toLocaleString('zh-CN');
+  const title = <h1><span className="num">{n(running ? Math.max(lib.seen, lib.tracks) : lib.tracks)}</span> 首歌</h1>;
   const artists = shelf?.artists ?? [];
   const newest = shelf?.newest ?? [];
   // Without the wall, 换一批 only redraws the picks, so it sits in their heading instead of floating alone.
   const wall = !!shelf?.wall && shelf.wall.length > 11;
   const picks = !!shelf?.picks?.length;
   const pills = <>
-            {lack > 0 && <a className="pill" href="#/library/missing" onClick={(e) => { e.preventDefault(); navigate({ page: 'library', kind: 'missing' }); }}><svg viewBox="0 0 18 18" width="16" height="16" aria-hidden="true"><circle cx="9" cy="9" r="7.2" fill="none" stroke="currentColor" strokeWidth="1.6" strokeDasharray="3.4 2.25" /><circle cx="9" cy="9" r="1.8" fill="currentColor" /></svg>缺歌<span className="num">{lack}</span></a>}
+            {!localPlayer() && lack > 0 && <a className="pill" href="#/library/missing" onClick={(e) => { e.preventDefault(); navigate({ page: 'library', kind: 'missing' }); }}><svg viewBox="0 0 18 18" width="16" height="16" aria-hidden="true"><circle cx="9" cy="9" r="7.2" fill="none" stroke="currentColor" strokeWidth="1.6" strokeDasharray="3.4 2.25" /><circle cx="9" cy="9" r="1.8" fill="currentColor" /></svg>缺歌<span className="num">{lack}</span></a>}
             {shelf && <button className="pill" disabled={drawing} onClick={redraw}>{drawing ? <span className="spinner spinner-tiny" /> : <svg viewBox="0 0 18 18" width="16" height="16" aria-hidden="true"><path d="M15.5 9a6.5 6.5 0 1 1-2-4.7M15.5 1.5v4h-4" fill="none" stroke="currentColor" strokeWidth="1.6" /></svg>}换一批</button>}
   </>;
 
   // 曲库的来源，按先后：飞牛音乐、Navidrome、Jellyfin、Emby、音乐文件夹，可以同时开几个。
-  const names = (fn.use?.order ?? []).map((k) => k === 'files' ? '音乐文件夹' : fn.use!.servers.find((x) => x.kind === k)?.name ?? k);
-  const from = names.length ? names.join('、') : fn.use ? undefined : fn.feiniu.linked ? '飞牛音乐' : undefined;
+  const names = (fn?.use?.order ?? []).map((k) => k === 'files' ? '音乐文件夹' : fn?.use?.servers.find((x) => x.kind === k)?.name ?? k);
+  const from = names.length ? names.join('、') : fn?.use ? undefined : fn?.feiniu.linked ? '飞牛音乐' : undefined;
   const syncing = names.filter((x) => x !== '音乐文件夹');
 
   return (
     <div className="library">
       <header className="lib-head">
-        <h1><span className="num">{n(running ? Math.max(lib.seen, lib.tracks) : lib.tracks)}</span> 首歌</h1>
-        <p className="lib-sub">{running ? (syncing.length ? `正在从${pad(syncing.join('、'))}同步` : '正在扫描音乐文件夹') : <>{shelf && shelf.albums > 0 && <>{n(shelf.albums)} 张专辑，</>}{n(lib.artists)} 位歌手{from ? <>，来自{pad(from)}</> : lib.tracks > 0 && <>，来自音乐文件夹</>}</>}</p>
+        {localPlayer() ? <div className="listen-library-title">{title}{lib.tracks > 0 && <RandomButton />}</div> : title}
+        <p className="lib-sub">{running ? (localPlayer() ? '正在读取曲库' : syncing.length ? `正在从${pad(syncing.join('、'))}同步` : '正在扫描音乐文件夹') : <>{shelf && shelf.albums > 0 && <>{n(shelf.albums)} 张专辑，</>}{n(lib.artists)} 位歌手{from ? <>，来自{pad(from)}</> : !localPlayer() && lib.tracks > 0 && <>，来自音乐文件夹</>}</>}</p>
         <a className="lib-search glass" href="#/search" onClick={(e) => { e.preventDefault(); navigate({ page: 'search' }); }}>
           <svg viewBox="0 0 20 20" width="19" height="19" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6" fill="none" stroke="currentColor" strokeWidth="1.8" /><path d="M13 13l5 5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
           <span>歌名、歌手、专辑</span>
         </a>
       </header>
       {error && <Notice tone="error" title={error} />}
-      {fn.feiniu.expired ? (
+      {!localPlayer() && fn?.feiniu.expired ? (
         <Notice tone="error" title="飞牛音乐的登录已失效">
           <div className="notice-actions"><button className="btn btn-small" onClick={() => navigate({ page: 'account' })}>重新登录</button></div>
         </Notice>
       ) : !from && !running && lib.tracks === 0 && (
         <Notice tone="warn" title="曲库还是空的">
-          <p>连接飞牛音乐、Navidrome、Jellyfin 或 Emby，或者把音乐文件夹只读挂载到容器的 /music。</p>
-          <div className="notice-actions"><button className="btn btn-small" onClick={() => navigate({ page: 'account' })}>去设置</button></div>
+          <p>{localPlayer() ? '曲库里还没有歌，可以去搜索已接入的音乐。' : canSettings ? '连接飞牛音乐、Navidrome、Jellyfin 或 Emby，或者把音乐文件夹只读挂载到容器的 /music。' : '请管理员在设置里连接曲库。'}</p>
+          {!localPlayer() && canSettings && <div className="notice-actions"><button className="btn btn-small" onClick={() => navigate({ page: 'account' })}>去设置</button></div>}
         </Notice>
       )}
 
         <>
           {wall && <Wall albums={shelf!.wall!} navigate={navigate} />}
-          {(shelf || lack > 0) && (wall || !picks) && <div className="redraw">{pills}</div>}
+          {(shelf || (!localPlayer() && lack > 0)) && (wall || !picks) && <div className="redraw">{pills}</div>}
           <Favorites devices={devices} navigate={navigate} />
           <Playlists devices={devices} navigate={navigate} />
           {shelf?.picks && shelf.picks.length > 0 && (
@@ -539,14 +593,91 @@ function Front({ devices, navigate }: { devices: Device[]; navigate: Nav }) {
                 <li key={artist.name}><ArtistTile artist={artist} navigate={navigate} /></li>)}</ul>}
             </section>
           )}
+          {lib.tracks > 0 && !running && <AllSongs total={lib.tracks} devices={devices} navigate={navigate} />}
         </>
 
     </div>
   );
 }
 
-const catalogNames = { artists: '歌手', albums: '专辑' } as const;
+const catalogNames = { artists: '歌手', albums: '专辑', tracks: '歌曲' } as const;
+const catalogUnits = { artists: '位歌手', albums: '张专辑', tracks: '首歌' } as const;
+const catalogSortsOf = (kind: CatalogKind) => kind === 'artists' ? ['tracks', 'name'] as const : kind === 'tracks' ? ['added', 'name'] as const : ['added', 'tracks', 'name'] as const;
 const catalogSortLabels: Record<CatalogSort, string> = { added: '最近收录', tracks: '歌曲数最多', name: '名称顺序' };
+
+/**
+ * 曲库最下方的「全部歌曲」：滚到附近才去要第一页，一页 50 首，翻页只换这 50 首；
+ * 几万首的曲库也只有一页在页面上，播放也只排这一页。
+ */
+function AllSongs({ total, devices, navigate }: { total: number; devices: Device[]; navigate: Nav }) {
+  const box = useRef<HTMLElement>(null);
+  const [near, setNear] = useState(false);
+  const [sort, setSort] = useState<'added' | 'name'>('added');
+  const [page, setPage] = useState(1);
+  const [retry, setRetry] = useState(0);
+  const [result, setResult] = useState<{ key: string; data?: CatalogPage<Track>; error?: string }>();
+  const key = `${sort}/${page}/${retry}`;
+  const { data, error } = result?.key === key ? result : {};
+  const shown = useRef<CatalogPage<Track> | undefined>(undefined);
+  if (data) shown.current = data;
+  useEffect(() => {
+    const el = box.current;
+    if (!el || near) return;
+    if (typeof IntersectionObserver === 'undefined') { setNear(true); return; }
+    const io = new IntersectionObserver((seen) => { if (seen.some((x) => x.isIntersecting)) setNear(true); }, { rootMargin: '600px 0px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [near]);
+  useEffect(() => {
+    if (!near) return;
+    const controller = new AbortController();
+    api.tracks(page, sort, controller.signal).then(
+      (d) => { if (!controller.signal.aborted) setResult({ key, data: d }); },
+      (e: Error) => { if (!controller.signal.aborted) setResult({ key, error: e instanceof ApiError && e.status === 404 ? '当前服务端还不支持全部歌曲，更新服务端后可重试。' : e.message }); },
+    );
+    return () => controller.abort();
+  }, [near, page, sort, key]);
+  const view = data ?? shown.current;
+  const turn = (next: number) => {
+    setPage(next);
+    box.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  };
+  return (
+    <section className="shelf all-songs" ref={box} aria-busy={near && !data && !error}>
+      <header className="shelf-head">
+        <h2>全部歌曲 <span className="num all-songs-count">{(view?.total ?? total).toLocaleString('zh-CN')}</span></h2>
+        <Play what={{ collection: { source: 'library_random' } }} title="曲库随机歌曲" devices={devices} label="随机播放" />
+        <div className="all-songs-tools">
+          <div className="all-songs-sort" role="group" aria-label="全部歌曲排序">
+            {(['added', 'name'] as const).map((option) => <button key={option} type="button" aria-pressed={option === sort}
+              onClick={() => { if (option !== sort) { setSort(option); setPage(1); } }}>{option === 'added' ? '最近收录' : '歌名'}</button>)}
+          </div>
+          <CatalogMore kind="tracks" navigate={navigate} />
+        </div>
+      </header>
+      {error && <div className="catalog-state catalog-error" role="alert"><p>{error}</p><button className="btn" onClick={() => setRetry((v) => v + 1)}>重试</button></div>}
+      {!view && !error && <div className="catalog-state muted" role="status"><span className="spinner spinner-tiny" aria-hidden="true" />正在加载歌曲…</div>}
+      {view && view.items.length > 0 && <div className={data ? undefined : 'all-songs-stale'}>
+        <Tracks key={`${view.page}/${sort}`} tracks={view.items} from={{ picks: { list: '全部歌曲', tracks: view.items } }} devices={devices} showAlbum navigate={navigate} />
+      </div>}
+      {view && view.pages > 1 && (
+        <nav className="catalog-pager" aria-label="全部歌曲分页">
+          <button className="btn" disabled={view.page <= 1} onClick={() => turn(view.page - 1)}><Chevron back />上一页</button>
+          <form key={view.page} className="catalog-jump" onSubmit={(e) => {
+            e.preventDefault();
+            const value = Number(new FormData(e.currentTarget).get('page'));
+            if (Number.isInteger(value) && value >= 1 && value <= view.pages && value !== view.page) turn(value);
+          }}>
+            <input type="number" name="page" aria-label="跳转到页码" inputMode="numeric" min={1} max={view.pages} defaultValue={view.page} required />
+            <span className="num">/ {view.pages}</span>
+            <button className="btn" type="submit">跳转</button>
+          </form>
+          <button className="btn" disabled={view.page >= view.pages} onClick={() => turn(view.page + 1)}>下一页<Chevron /></button>
+        </nav>
+      )}
+    </section>
+  );
+}
 
 function Chevron({ back = false }: { back?: boolean }) {
   return <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d={back ? 'M10 3 5 8l5 5' : 'm6 3 5 5-5 5'} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>;
@@ -577,11 +708,11 @@ function Catalog({ kind, place, devices, navigate }: { kind: CatalogKind; place:
   const sortButton = useRef<HTMLButtonElement>(null);
   const [sortOpen, setSortOpen] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [result, setResult] = useState<{ key: string; data?: CatalogPage<Album | Artist>; error?: string }>();
+  const [result, setResult] = useState<{ key: string; data?: CatalogPage<Album | Artist | Track>; error?: string }>();
   const { data, error } = result?.key === key ? result : {};
   useEffect(() => {
     const controller = new AbortController();
-    api[kind](page, sort, controller.signal).then(
+    (api[kind] as (page: number, sort: CatalogSort, signal: AbortSignal) => Promise<CatalogPage<Album | Artist | Track>>)(page, sort, controller.signal).then(
       (data) => { if (!controller.signal.aborted) setResult({ key, data }); },
       (error: Error) => {
         if (!controller.signal.aborted) setResult({ key, error: error instanceof ApiError && error.status === 404
@@ -604,15 +735,16 @@ function Catalog({ kind, place, devices, navigate }: { kind: CatalogKind; place:
     <article className="artist catalog">
       <div className="catalog-top">
         <CatalogLink to={{ page: 'library' }} navigate={navigate} className="back"><Chevron back />曲库</CatalogLink>
-        <PlaybackTarget devices={devices} />
+        {localPlayer() ? <QueueButton /> : <PlaybackTarget devices={devices} />}
       </div>
       <header className="catalog-head">
         <h1 ref={heading} tabIndex={-1}>全部{title}</h1>
-        {data && <span className="num catalog-count" role="status">{data.total.toLocaleString('zh-CN')} {kind === 'artists' ? '位歌手' : '张专辑'}</span>}
+        {data && <span className="num catalog-count" role="status">{data.total.toLocaleString('zh-CN')} {catalogUnits[kind]}</span>}
+        {kind === 'tracks' && <Play what={{ collection: { source: 'library_random' } }} title="曲库随机歌曲" devices={devices} label="随机播放" />}
       </header>
       <div className="catalog-bar">
         <nav className="catalog-switch" aria-label="曲库目录">
-          {(['artists', 'albums'] as const).map((item) =>
+          {(['artists', 'albums', 'tracks'] as const).map((item) =>
             <CatalogLink key={item} to={{ page: 'library', kind: item }} current={kind === item} navigate={turn}>{catalogNames[item]}</CatalogLink>)}
         </nav>
         <button ref={sortButton} type="button" className="catalog-sort" aria-haspopup="dialog" aria-expanded={sortOpen}
@@ -625,7 +757,7 @@ function Catalog({ kind, place, devices, navigate }: { kind: CatalogKind; place:
       </div>
       {sortOpen && <Sheet title={`${title}排序`} className="catalog-sort-sheet" onClose={closeSort}>
         <ul className="catalog-sort-options">
-          {(kind === 'artists' ? ['tracks', 'name'] as const : ['added', 'tracks', 'name'] as const).map((option) =>
+          {catalogSortsOf(kind).map((option) =>
             <li key={option}><button type="button" aria-pressed={option === sort} onClick={() => {
               closeSort();
               if (option !== sort) navigate({ page: 'library', kind, sort: option });
@@ -641,9 +773,12 @@ function Catalog({ kind, place, devices, navigate }: { kind: CatalogKind; place:
       </div>}
       {!data && !error && <div className="catalog-state muted" role="status"><span className="spinner spinner-tiny" aria-hidden="true" />正在加载{title}…</div>}
       {data?.total === 0 && <p className="catalog-state muted">曲库里还没有{title}。</p>}
-      {data && data.total > 0 && (
+      {data && data.total > 0 && kind === 'tracks' && (
+        <Tracks key={`${key}`} tracks={data.items as Track[]} from={{ picks: { list: '全部歌曲', tracks: data.items as Track[] } }} devices={devices} showAlbum navigate={navigate} />
+      )}
+      {data && data.total > 0 && kind !== 'tracks' && (
         <ul className={`catalog-grid ${kind === 'artists' ? 'catalog-artists' : ''}`} aria-label={title}>
-          {data.items.map((item) => 'id' in item
+          {(data.items as (Album | Artist)[]).map((item) => 'id' in item
             ? <li key={item.id}><Tile a={item} navigate={navigate} /></li>
             : <li key={item.name}><ArtistTile artist={item} navigate={navigate} /></li>)}
         </ul>
@@ -958,7 +1093,7 @@ function NeteaseShelf({ devices, navigate, all = false }: { devices: Device[]; n
   const [adding, setAdding] = useState(false);
   const load = () => api.neteaseLists().then((r) => { setLists(r.lists); setLinked(r.linked); }).catch(() => setLists([]));
   useEffect(() => { load(); }, []);
-  if (!lists) return null;
+  if (!lists || localPlayer() && !lists.length) return null;
   // On the front only once there is something, or an account to take from.
   if (!all && !lists.length && !linked) return null;
   const sub = (l: ListInfo) => l.sync_error ? '上次没刷新成' : `${n(l.trackCount)} 首`;
@@ -966,7 +1101,7 @@ function NeteaseShelf({ devices, navigate, all = false }: { devices: Device[]; n
     <section className="shelf">
       <header className="shelf-head">
         <h2>网易云歌单{lists.length > 0 && <small className="num">{lists.length}</small>}</h2>
-        <button type="button" className="shelf-more" onClick={() => setAdding((v) => !v)} aria-expanded={adding}>{adding ? '收起' : '添加'}</button>
+        {!localPlayer() && <button type="button" className="shelf-more" onClick={() => setAdding((v) => !v)} aria-expanded={adding}>{adding ? '收起' : '添加'}</button>}
       </header>
       {adding && <FollowNetease linked={linked} onDone={(l) => { load(); if (l) navigate(listHref(l)); }} />}
       {lists.length === 0 && !adding && <p className="muted">把网易云的歌单同步过来：只读，每天自动刷新，曲库有的歌放曲库的。</p>}
@@ -1131,10 +1266,10 @@ function FixedListPage({ id, devices, navigate }: { id: string; devices: Device[
             <div className="fixed-acts">
               {s.library + s.online > 0 && <Play what={{ collection: from }} title={l.name} devices={devices} label={only ? `播放这 ${s.library} 首` : `${chart ? '播放全榜' : '播放全部'} ${s.library + s.online} 首`} ordered={chart ? '按名次' : shelf === 'artist' ? '按热度' : '按顺序'} />}
               {s.library > 0 && s.library < s.library + s.online && <button type="button" className="btn btn-quiet btn-small" aria-pressed={only} onClick={() => setOnly(!only)}>{only ? '看全部' : '只看曲库有的'}</button>}
-              {!live && <button type="button" className="btn btn-quiet btn-small" disabled={!!busy} onClick={sync}>{busy === 'sync' ? <span className="spinner spinner-tiny" /> : '现在刷新'}</button>}
+              {!localPlayer() && !live && <button type="button" className="btn btn-quiet btn-small" disabled={!!busy} onClick={sync}>{busy === 'sync' ? <span className="spinner spinner-tiny" /> : '现在刷新'}</button>}
               {chart && <button type="button" className="btn btn-quiet btn-small" disabled={!!busy} onClick={save}>{busy === 'save' ? <span className="spinner spinner-tiny" /> : '存成歌单'}</button>}
-              {s.library < s.total && <a className="btn btn-quiet btn-small" href={`/api/lists/${encodeURIComponent(id)}/missing.csv`} download>导出曲库没有的</a>}
-              {!live && <button type="button" className="btn btn-quiet btn-small" disabled={!!busy} onClick={drop}>不再同步</button>}
+              {!localPlayer() && s.library < s.total && <a className="btn btn-quiet btn-small" href={`/api/lists/${encodeURIComponent(id)}/missing.csv`} download>导出曲库没有的</a>}
+              {!localPlayer() && !live && <button type="button" className="btn btn-quiet btn-small" disabled={!!busy} onClick={drop}>不再同步</button>}
             </div>
           </div>
         </header>

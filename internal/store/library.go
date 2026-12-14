@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"time"
 )
 
@@ -79,14 +80,19 @@ func (s *Store) SaveTracks(ctx context.Context, scanID int64, changed []TrackRow
 	}
 	defer tx.Rollback()
 	for _, t := range changed {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO tracks(path, root, size, mtime_ms, title, artist, album, duration_ms, format, sample_rate, bits, tagged, scan_id, guid, cover, album_id, favorite, added_ms, track_no, disc_no)
+		var id int64
+		if err := tx.QueryRowContext(ctx, `INSERT INTO tracks(path, root, size, mtime_ms, title, artist, album, duration_ms, format, sample_rate, bits, tagged, scan_id, guid, cover, album_id, favorite, added_ms, track_no, disc_no)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(path) DO UPDATE SET root=excluded.root, size=excluded.size, mtime_ms=excluded.mtime_ms, title=excluded.title,
 			artist=excluded.artist, album=excluded.album, duration_ms=excluded.duration_ms, format=excluded.format,
 			sample_rate=excluded.sample_rate, bits=excluded.bits, tagged=excluded.tagged, scan_id=excluded.scan_id, guid=excluded.guid,
 			cover=excluded.cover, album_id=excluded.album_id, favorite=excluded.favorite, added_ms=excluded.added_ms,
-			track_no=excluded.track_no, disc_no=excluded.disc_no`,
-			t.Path, t.Root, t.Size, t.MTimeMS, t.Title, t.Artist, t.Album, t.DurationMS, t.Format, t.SampleRate, t.Bits, b2i(t.Tagged), scanID, t.GUID, t.Cover, t.AlbumID, b2i(t.Favorite), t.AddedMS, t.TrackNo, t.DiscNo); err != nil {
+			track_no=excluded.track_no, disc_no=excluded.disc_no
+			RETURNING id`,
+			t.Path, t.Root, t.Size, t.MTimeMS, t.Title, t.Artist, t.Album, t.DurationMS, t.Format, t.SampleRate, t.Bits, b2i(t.Tagged), scanID, t.GUID, t.Cover, t.AlbumID, b2i(t.Favorite), t.AddedMS, t.TrackNo, t.DiscNo).Scan(&id); err != nil {
+			return err
+		}
+		if _, err := recordLibraryChangeTx(ctx, tx, EntityTrack, strconv.FormatInt(id, 10), ChangeUpsert); err != nil {
 			return err
 		}
 	}
@@ -100,8 +106,21 @@ func (s *Store) SaveTracks(ctx context.Context, scanID int64, changed []TrackRow
 
 // SetFavorite marks a track.
 func (s *Store) SetFavorite(ctx context.Context, id int64, on bool) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE tracks SET favorite = ? WHERE id = ?`, b2i(on), id)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE tracks SET favorite = ? WHERE id = ?`, b2i(on), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		if _, err := recordLibraryChangeTx(ctx, tx, EntityTrack, strconv.FormatInt(id, 10), ChangeUpsert); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // TrackFavorite reports the last known favorite state of this particular copy.
@@ -114,8 +133,38 @@ func (s *Store) TrackFavorite(ctx context.Context, id int64) (bool, error) {
 // DropUnseen removes a root's tracks the scan did not see. Call it only for roots the scan
 // read completely: an unreadable or unmounted folder must not empty the index.
 func (s *Store) DropUnseen(ctx context.Context, scanID int64, root string) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM tracks WHERE root = ? AND scan_id <> ? AND guid = ''`, root, scanID)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM tracks WHERE root = ? AND scan_id <> ? AND guid = ''`, root, scanID)
+	if err != nil {
+		return 0, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM tracks WHERE root = ? AND scan_id <> ? AND guid = ''`, root, scanID)
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		if _, err := recordLibraryChangeTx(ctx, tx, EntityTrack, strconv.FormatInt(id, 10), ChangeDelete); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
 	return res.RowsAffected()
@@ -144,7 +193,37 @@ func (s *Store) DropRootsExcept(ctx context.Context, roots []string) error {
 	}
 	rows.Close()
 	for _, r := range drop {
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM tracks WHERE root = ? AND guid = ''`, r); err != nil {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM tracks WHERE root = ? AND guid = ''`, r)
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				tx.Rollback()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		rows.Close()
+		if _, err := tx.ExecContext(ctx, `DELETE FROM tracks WHERE root = ? AND guid = ''`, r); err != nil {
+			tx.Rollback()
+			return err
+		}
+		for _, id := range ids {
+			if _, err := recordLibraryChangeTx(ctx, tx, EntityTrack, strconv.FormatInt(id, 10), ChangeDelete); err != nil {
+				tx.Rollback()
+				return err
+			}
+		}
+		if err := tx.Commit(); err != nil {
 			return err
 		}
 	}
@@ -162,8 +241,14 @@ func (s *Store) DropTracks(ctx context.Context, ids []int64) error {
 	}
 	defer tx.Rollback()
 	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM tracks WHERE id = ?`, id); err != nil {
+		res, err := tx.ExecContext(ctx, `DELETE FROM tracks WHERE id = ?`, id)
+		if err != nil {
 			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			if _, err := recordLibraryChangeTx(ctx, tx, EntityTrack, strconv.FormatInt(id, 10), ChangeDelete); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
@@ -174,8 +259,34 @@ func (s *Store) DropServer(ctx context.Context, prefix string) error {
 	if prefix == "" {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM tracks WHERE guid <> '' AND substr(path, 1, length(?)) = ?`, prefix, prefix)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM tracks WHERE guid <> '' AND substr(path, 1, length(?)) = ?`, prefix, prefix)
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tracks WHERE guid <> '' AND substr(path, 1, length(?)) = ?`, prefix, prefix); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err := recordLibraryChangeTx(ctx, tx, EntityTrack, strconv.FormatInt(id, 10), ChangeDelete); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // StartScan records a scan start and returns its ID; scans a previous process left running

@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -149,7 +147,7 @@ internal fun TvChartsScreen(nas: NasConnection, state: TvChartsState, gutter: Dp
             }
         }
         if (charts.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(charts, key = { it.key }) { c ->
+            keyedItems(charts, key = { it.key }) { c ->
                 val mine = state.counts[p?.key]?.get(c.key) ?: 0
                 StageNav(if (mine > 0) "${c.title} · 曲库 $mine" else c.title, TvGlyph.Queue, selected = c.key == key) { state.chart = c.key }
             }
@@ -188,7 +186,7 @@ internal fun TvChartsScreen(nas: NasConnection, state: TvChartsState, gutter: Dp
                 if (rows.isEmpty()) Text(if (state.show == ChartShow.Library) "这张榜上的歌，曲库里一首都还没有。" else "没有。", color = Muted, fontSize = 16.sp)
                 LazyColumn(state = list, modifier = Modifier.fillMaxSize().focusRestorer(), contentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    itemsIndexed(rows, key = { _, e -> "${id}/${state.show}/${e.rank}" }) { i, e ->
+                    keyedItemsIndexed(rows, key = { _, e -> "${id}/${state.show}/${e.rank}" }) { i, e ->
                         ChartRow(nas, e, short, Modifier.onFocusChanged { if (it.isFocused) state.focused = i },
                             hold = { e.playable?.let { acting = it } ?: look("${e.title} ${e.artist}".trim()) }) {
                             state.focused = i

@@ -106,6 +106,21 @@ func (l *Library) Track(id int64) (store.TrackRow, bool) {
 	return x.rows[i], true
 }
 
+// AllTracks 返回当前内存索引中全部启用来源曲目的副本（供客户端同步使用）。
+func (l *Library) AllTracks() []store.TrackRow {
+	x := l.index()
+	if len(x.rows) == 0 {
+		return nil
+	}
+	return append([]store.TrackRow(nil), x.rows...)
+}
+
+// Groups 返回归好类的全部专辑和歌手，与网页曲库页是同一份。
+func (l *Library) Groups() ([]Album, []Artist) {
+	x := l.index()
+	return slices.Clone(x.albums), slices.Clone(x.artists)
+}
+
 // ByPath finds an indexed song by its path.
 func (l *Library) ByPath(p string) (store.TrackRow, bool) {
 	x := l.index()

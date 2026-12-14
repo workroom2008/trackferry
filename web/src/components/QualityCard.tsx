@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { api, ApiError, type Device, type MusicServer, type Quality } from '../api';
 import { deviceTitle } from '../copy';
 import { here, hereRates, useHere } from '../here';
+import { useSession } from '../session';
 import { NotesIcon, openSetting, Setting } from './Setting';
 import { SourceIcon } from './SourceIcon';
 
@@ -18,14 +19,15 @@ export function QualityCard() {
   const [conv, setConv] = useState<Conv | null>(null);
   const [lib, setLib] = useState<{ cast: boolean; ffmpeg: boolean; server: boolean } | null>(null);
   const [devices, setDevices] = useState<Device[] | null>(null);
+  const { canSettings } = useSession(); // 曲库服务器列表只有管理员能读，成员页面不去请求
   const [servers, setServers] = useState<MusicServer[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     api.library().then((r) => { setQuality(r.quality ?? null); setConv(convOf(r.ffmpeg, r.server_mp3)); setLib({ cast: !!r.cast_mp3, ffmpeg: !!r.ffmpeg, server: !!r.server_mp3 }); }).catch(() => {});
     api.devices().then((r) => setDevices(r.devices)).catch(() => {});
-    api.servers().then((r) => setServers(r.servers)).catch(() => {});
-  }, []);
+    if (canSettings) api.servers().then((r) => setServers(r.servers)).catch(() => {});
+  }, [canSettings]);
   const run = async (key: string, f: () => Promise<void>) => {
     setBusy(key);
     try { await f(); setError(null); } catch (e) { setError((e as ApiError).message); } finally { setBusy(null); }

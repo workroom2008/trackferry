@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -363,7 +362,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
     val bitmap = rememberSongArt(nas, playback.cover, playback.title, playback.artist, playback.album, large = true, quick = false)
     val seed = playback.album.ifBlank { playback.title }
     val tone = remember(bitmap, seed) { coverTone(bitmap, seed) }
-    val seek: (Long) -> Unit = { target -> if (playback.seekable) player.seekTo(target.coerceIn(0, playback.duration)) }
+    val seek: (Long) -> Unit = { target -> if (playback.seekable) player.seekTo(target.coerceIn(0, playback.duration.coerceAtLeast(0))) }
     val status = when {
         playback.failed -> "播放失败，可以重试"
         playback.state == Player.STATE_BUFFERING -> "正在缓冲"
@@ -455,7 +454,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         if (panel == PlayerPanel.Queue) {
                             Text("播放队列", color = Ink, fontFamily = FontFamily.SansSerif, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
                             Text("${playback.items.size} 首", Modifier.padding(top = 4.dp, bottom = 8.dp), color = Muted, fontSize = 14.sp)
-                            QueuePanel(playback, nas) { i -> player.seekToDefaultPosition(i); player.play(); close() }
+                            QueuePanel(playback, player.modeName(), nas) { i -> player.seekToDefaultPosition(i); player.play(); close() }
                         } else {
                             // 歌名一行，歌手、专辑和音质一行，其余都给歌词。
                             FitText(playback.title.ifBlank { "等待播放" }, Modifier.padding(top = if (short) 2.dp else 8.dp), color = Ink, fontFamily = FontFamily.SansSerif,
@@ -516,7 +515,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                             else -> player.play()
                         }
                     }
-                    GlyphButton("下一首", TvGlyph.Next, enabled = player.hasNextMediaItem()) { player.seekToNextMediaItem() }
+                    GlyphButton("下一首", TvGlyph.Next, enabled = player.hasNextMediaItem()) { TvOrder.next(player) }
                     GlyphButton(if (repeat) "单曲循环" else "顺序循环", if (repeat) TvGlyph.RepeatOne else TvGlyph.Repeat, selected = repeat) { player.setMode(if (repeat) "loop" else "one") }
                     Text(clock(playback.duration), Modifier.width(52.dp), color = Ink.copy(alpha = .8f), fontSize = 13.sp, textAlign = TextAlign.End)
                 }
@@ -549,7 +548,7 @@ private fun VersionsPanel(nas: NasConnection, title: String, artist: String, cur
             else -> "按实际格式和码率标出，选一个从当前进度接着放"
         }, Modifier.padding(top = 4.dp, bottom = 8.dp), color = Muted, fontSize = 14.sp)
         LazyColumn(contentPadding = PaddingValues(horizontal = 5.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            itemsIndexed(list.orEmpty(), key = { i, v -> v.track.online.ifBlank { "t${v.track.id}" } + i }) { _, v ->
+            keyedItemsIndexed(list.orEmpty(), key = { _, v -> v.track.online.ifBlank { "t${v.track.id}" } }) { _, v ->
                 val key = v.track.online.ifBlank { v.track.id.toString() }
                 val on = key == current
                 FerryTile(Modifier.fillMaxWidth(), { if (!on && v.error.isBlank()) choose(v) }) {
@@ -568,9 +567,12 @@ private fun VersionsPanel(nas: NasConnection, title: String, artist: String, cur
 }
 
 @Composable
-private fun QueuePanel(playback: Playback, nas: NasConnection?, choose: (Int) -> Unit) {
+private fun QueuePanel(playback: Playback, mode: String, nas: NasConnection?, choose: (Int) -> Unit) {
     val list = rememberLazyListState()
-    LaunchedEffect(Unit) { if (playback.itemIndex in playback.items.indices) list.scrollToItem(playback.itemIndex) }
+    // 和各端一样：在放的这首，再按 ListRules 列「接下来」，一次 ListRules.PAGE 首
+    var shown by remember { mutableIntStateOf(ListRules.PAGE) }
+    val coming = remember(playback.items.size, playback.itemIndex, mode) { ListRules.upcoming(playback.items.size, playback.itemIndex, mode) }
+    val rows = listOfNotNull(playback.itemIndex.takeIf { it in playback.items.indices }) + coming.take(shown)
     // 在放的和后面几首在线歌：开着时隔几秒问一次备好了没有、实际用哪一份
     var prep by remember { mutableStateOf<Map<String, TvPrep>>(emptyMap()) }
     val ask = playback.items.drop(playback.itemIndex.coerceAtLeast(0)).take(12).mapNotNull { item ->
@@ -586,7 +588,8 @@ private fun QueuePanel(playback: Playback, nas: NasConnection?, choose: (Int) ->
         }
     }
     LazyColumn(state = list, contentPadding = PaddingValues(horizontal = 5.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        itemsIndexed(playback.items, key = { _, item -> item.mediaId }) { i, item ->
+        keyedItemsIndexed(rows, key = { _, i -> i }) { _, i ->
+            val item = playback.items[i]
             val current = i == playback.itemIndex
             val p = item.identity?.let { prep[it] }
             val extras = item.mediaMetadata.extras
@@ -605,6 +608,11 @@ private fun QueuePanel(playback: Playback, nas: NasConnection?, choose: (Int) ->
                             color = tone, fontSize = 12.sp)
                     }
                 }
+            }
+        }
+        if (coming.size > shown) item(key = "more") {
+            FerryTile(Modifier.fillMaxWidth(), { shown += ListRules.PAGE }) {
+                Text("还有 ${coming.size - shown} 首，再显示 ${minOf(ListRules.PAGE, coming.size - shown)} 首", Modifier.padding(horizontal = 13.dp, vertical = 11.dp), color = Muted, fontSize = 15.sp)
             }
         }
     }
@@ -687,7 +695,7 @@ internal fun LyricFlow(lines: List<LyricLine>, index: Int, position: LongState, 
             state = list, userScrollEnabled = false,
             contentPadding = PaddingValues(top = top, bottom = tail),
             verticalArrangement = Arrangement.spacedBy(gap)) {
-            itemsIndexed(lines, key = { i, _ -> i }) { i, line ->
+            keyedItemsIndexed(lines, key = { i, _ -> i }) { i, line ->
                 val distance = kotlin.math.abs(i - focus.coerceAtLeast(0))
                 val lit = i == index && rest == null
                 val coming = rest?.next == i
@@ -740,7 +748,7 @@ internal fun clock(ms: Long): String {
 @Composable
 internal fun TvButton(label: String, modifier: Modifier = Modifier, enabled: Boolean = true, primary: Boolean = false, selected: Boolean = false, onClick: () -> Unit) {
     Button(
-        onClick = onClick, enabled = enabled, modifier = modifier,
+        onClick = onClick, enabled = enabled, modifier = modifier.tapToClick(enabled = enabled, onClick = onClick),
         colors = ButtonDefaults.colors(
             containerColor = if (primary) Ink else if (selected) Color.White.copy(alpha = .17f) else Glass,
             contentColor = if (primary) Backdrop else Ink,

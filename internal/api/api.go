@@ -3,6 +3,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -115,18 +116,24 @@ type Options struct {
 // Server serves the HTTP API.
 type Server struct {
 	Options
-	missMu  sync.Mutex // the list of songs taken off
-	favs    favSnapshot
-	here    here
-	started time.Time
-	ready   atomic.Bool
-	limiter *auth.Limiter
+	missMu    sync.Mutex // the list of songs taken off
+	favs      favSnapshot
+	here      here
+	started   time.Time
+	ready     atomic.Bool
+	limiter   *auth.Limiter
+	ipLimiter *auth.Limiter
 	// xmLimiter throttles Xiaomi password attempts so a typo loop cannot get the account locked.
 	xmLimiter *auth.Limiter
 	fnLimiter *auth.Limiter // same for 飞牛音乐
 
-	setupMu    sync.Mutex
-	setupShown time.Time
+	setupMu       sync.Mutex
+	setupShown    time.Time
+	clientTouchMu sync.Mutex
+	clientSeen    map[string]clientSeenEntry
+	routesMu      sync.RWMutex
+	routes        map[string]RouteRole
+	experience    experienceRequests
 }
 
 const (
@@ -146,7 +153,7 @@ func New(o Options) *Server {
 	if o.Log != nil {
 		errLog.Store(o.Log)
 	}
-	return &Server{Options: o, started: time.Now(), limiter: auth.NewLimiter(), xmLimiter: auth.NewLimiter(), fnLimiter: auth.NewLimiter()}
+	return &Server{Options: o, started: time.Now(), limiter: auth.NewLimiter(), ipLimiter: auth.NewLimiterWith(25), xmLimiter: auth.NewLimiter(), fnLimiter: auth.NewLimiter()}
 }
 
 // MarkReady flips readiness on.
@@ -158,72 +165,111 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz/live", s.live)
 	mux.HandleFunc("GET /healthz/ready", s.readyz)
 
-	mux.HandleFunc("GET /api/session", s.session)
-	mux.Handle("POST /api/setup", s.csrf(http.HandlerFunc(s.setup)))
-	mux.Handle("POST /api/login", s.csrf(http.HandlerFunc(s.login)))
-	mux.Handle("POST /api/logout", s.csrf(http.HandlerFunc(s.logout)))
+	s.routesMu.Lock()
+	s.routes = map[string]RouteRole{}
+	s.routesMu.Unlock()
 
-	authed := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
-	authed("POST /api/password", s.changePassword)
-	authed("GET /api/status", s.status)
-	authed("GET /api/logs", s.logsList)
-	authed("GET /api/logs/stream", s.logsStream)
-	authed("GET /api/diagnostics", s.diagnosticsExport)
-	authed("GET /api/config/export", s.configExport)
-	authed("POST /api/config/import", s.configImport)
-	authed("GET /api/alarms", s.alarmsList)
-	authed("POST /api/alarms", s.alarmCreate)
-	authed("PUT /api/alarms/{id}", s.alarmUpdate)
-	authed("DELETE /api/alarms/{id}", s.alarmDelete)
-	authed("POST /api/alarms/preview", s.alarmPreview)
-	authed("POST /api/alarms/calendar/refresh", s.alarmCalendarRefresh)
-	authed("POST /api/alarms/prepare", s.alarmPrepare)
-	authed("POST /api/alarms/{id}/test", s.alarmTest)
-	authed("POST /api/alarms/{id}/stop", s.alarmStop)
-	authed("POST /api/alarms/{id}/snooze", s.alarmSnooze)
-	// 音箱从哪里取歌：这个地址只有"正在访问的这个人"能给出最准的值。
-	authed("GET /api/public-url", s.publicURLState)
-	authed("PUT /api/public-url", s.publicURLSave)
-	authed("POST /api/public-url/check", s.publicURLCheck)
+	pub := func(pattern string, h http.Handler) {
+		s.recordRoute(pattern, RoutePublic)
+		mux.Handle(pattern, h)
+	}
+	pub("GET /api/session", http.HandlerFunc(s.session))
+	pub("POST /api/setup", s.csrf(http.HandlerFunc(s.setup)))
+	pub("POST /api/login", s.csrf(http.HandlerFunc(s.login)))
+	pub("POST /api/logout", s.csrf(http.HandlerFunc(s.logout)))
+
+	member := func(pattern string, h http.HandlerFunc) {
+		s.recordRoute(pattern, RouteMember)
+		mux.Handle(pattern, s.requireRole(RouteMember, h))
+	}
+	admin := func(pattern string, h http.HandlerFunc) {
+		s.recordRoute(pattern, RouteAdmin)
+		mux.Handle(pattern, s.requireRole(RouteAdmin, h))
+	}
+
+	// 会话、自己与成员管理
+	member("POST /api/password", s.changePassword)
+	member("PUT /api/me/password", s.changePassword)
+	member("GET /api/me", s.me)
+	member("PUT /api/me", s.meRename)
+	member("PUT /api/me/experience", s.experienceUpdate)
+	member("GET /api/me/devices", s.meDevicesList)
+	member("DELETE /api/me/devices/{kind}/{devId}", s.meDeviceKick)
+	member("GET /api/status", s.status)
+
+	admin("GET /api/users", s.usersList)
+	admin("POST /api/users", s.userCreate)
+	admin("PATCH /api/users/{id}", s.userUpdate)
+	admin("PUT /api/users/{id}/password", s.userResetPassword)
+	admin("DELETE /api/users/{id}", s.userDelete)
+	admin("GET /api/users/{id}/devices", s.userDevicesList)
+	admin("DELETE /api/users/{id}/devices/{kind}/{devId}", s.userDeviceKick)
+	admin("GET /api/users/{id}/alarm-devices", s.userAlarmDevicesGet)
+	admin("PUT /api/users/{id}/alarm-devices", s.userAlarmDevicesSet)
+
+	// 日志、诊断与备份（仅管理员）
+	admin("GET /api/logs", s.logsList)
+	admin("GET /api/logs/stream", s.logsStream)
+	admin("GET /api/diagnostics", s.diagnosticsExport)
+	admin("GET /api/config/export", s.configExport)
+	admin("POST /api/config/import", s.configImport)
+
+	// 音乐闹钟（按音箱授权在 handler 内细判；节假日历刷新仅管理员）
+	member("GET /api/alarms", s.alarmsList)
+	member("POST /api/alarms", s.alarmCreate)
+	member("PUT /api/alarms/{id}", s.alarmUpdate)
+	member("DELETE /api/alarms/{id}", s.alarmDelete)
+	member("POST /api/alarms/preview", s.alarmPreview)
+	admin("POST /api/alarms/calendar/refresh", s.alarmCalendarRefresh)
+	member("POST /api/alarms/prepare", s.alarmPrepare)
+	member("POST /api/alarms/{id}/test", s.alarmTest)
+	member("POST /api/alarms/{id}/stop", s.alarmStop)
+	member("POST /api/alarms/{id}/snooze", s.alarmSnooze)
+
+	// 取歌地址（仅管理员）
+	admin("GET /api/public-url", s.publicURLState)
+	admin("PUT /api/public-url", s.publicURLSave)
+	admin("POST /api/public-url/check", s.publicURLCheck)
 	if s.AI != nil {
-		authed("GET /api/ai-mode", s.aiState)
-		authed("GET /api/ai-mode/history", s.aiHistory)
-		authed("GET /api/ai-mode/history/{id}", s.aiHistoryTurn)
-		authed("PUT /api/ai-mode", s.aiSave)
-		authed("POST /api/ai-mode/models", s.aiModels)
-		authed("POST /api/ai-mode/test", s.aiTest)
-		authed("POST /api/ai-mode/preview", s.aiPreview)
-		authed("POST /api/ai-mode/music/preview", s.aiMusicPreview)
-		authed("DELETE /api/ai-mode/session/{id}", s.aiStop)
+		admin("GET /api/ai-mode", s.aiState)
+		admin("GET /api/ai-mode/history", s.aiHistory)
+		admin("GET /api/ai-mode/history/{id}", s.aiHistoryTurn)
+		admin("PUT /api/ai-mode", s.aiSave)
+		admin("POST /api/ai-mode/models", s.aiModels)
+		admin("POST /api/ai-mode/test", s.aiTest)
+		admin("POST /api/ai-mode/preview", s.aiPreview)
+		admin("POST /api/ai-mode/music/preview", s.aiMusicPreview)
+		admin("DELETE /api/ai-mode/session/{id}", s.aiStop)
 	}
 	if s.Remote == nil && s.TV != nil {
 		s.Remote = s.TV.Remote // a pairer given after New
 	}
 	if s.TV != nil {
-		authed("GET /api/tv/devices", s.tvDevices)
-		authed("POST /api/tv/devices", s.tvApprove)
-		authed("PUT /api/tv/devices/{id}", s.tvRename)
-		authed("DELETE /api/tv/devices/{id}", s.tvRevoke)
+		mux.Handle(tvAPI+"/", s.tvHandler(true))
+		admin("GET /api/tv/devices", s.tvDevices)
+		admin("POST /api/tv/devices", s.tvApprove)
+		admin("PUT /api/tv/devices/{id}", s.tvRename)
+		admin("DELETE /api/tv/devices/{id}", s.tvRevoke)
 	}
 	if s.Remote != nil {
-		authed("GET /api/tv/outputs", s.tvOutputs)
-		authed("GET /api/tv/outputs/{id}/snapshot", s.tvSnapshot)
-		authed("POST /api/tv/outputs/{id}/commands", s.tvCommand)
-		authed("GET /api/tv/outputs/{id}/commands/{command}", s.tvCommandStatus)
-		authed("DELETE /api/tv/outputs/{id}/commands/{command}", s.tvCommandCancel)
+		admin("GET /api/tv/outputs", s.tvOutputs)
+		admin("GET /api/tv/outputs/{id}/snapshot", s.tvSnapshot)
+		admin("POST /api/tv/outputs/{id}/commands", s.tvCommand)
+		admin("GET /api/tv/outputs/{id}/commands/{command}", s.tvCommandStatus)
+		admin("DELETE /api/tv/outputs/{id}/commands/{command}", s.tvCommandCancel)
 	}
 	if s.Cast != nil {
-		authed("GET /api/cast", s.castList)
-		authed("POST /api/cast/scan", s.castScan)
-		authed("PUT /api/cast/{id}", s.castSet)
+		member("GET /api/cast", s.castList)
+		member("POST /api/cast/scan", s.castScan)
+		admin("PUT /api/cast/{id}", s.castSet)
 	}
 	if s.Funding != nil {
-		authed("GET /api/about/funding", func(w http.ResponseWriter, r *http.Request) {
+		member("GET /api/about/funding", func(w http.ResponseWriter, r *http.Request) {
 			ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 			defer cancel()
 			writeJSON(w, http.StatusOK, s.Funding.Get(ctx))
 		})
-		authed("GET /api/about/partners/avatar/{name}", func(w http.ResponseWriter, r *http.Request) {
+		member("GET /api/about/partners/avatar/{name}", func(w http.ResponseWriter, r *http.Request) {
 			ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second) // 取到前页面先显示占位头像，这里慢慢等
 			defer cancel()
 			b, kind, err := s.Funding.Avatar(ctx, r.PathValue("name"))
@@ -238,9 +284,9 @@ func (s *Server) Handler() http.Handler {
 		})
 	}
 	if s.Update != nil {
-		authed("GET /api/update", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, s.Update.Status()) })
-		authed("POST /api/update", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.Update.Check(r.Context())) })
-		authed("PUT /api/update/proxy", func(w http.ResponseWriter, r *http.Request) {
+		admin("GET /api/update", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, s.Update.Status()) })
+		admin("POST /api/update", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.Update.Check(r.Context())) })
+		admin("PUT /api/update/proxy", func(w http.ResponseWriter, r *http.Request) {
 			var in struct {
 				Proxy string `json:"proxy"`
 			}
@@ -254,7 +300,7 @@ func (s *Server) Handler() http.Handler {
 			}
 			writeJSON(w, http.StatusOK, s.Update.Check(r.Context()))
 		})
-		authed("PUT /api/update/early", func(w http.ResponseWriter, r *http.Request) {
+		admin("PUT /api/update/early", func(w http.ResponseWriter, r *http.Request) {
 			var in struct {
 				On bool `json:"on"`
 			}
@@ -269,7 +315,7 @@ func (s *Server) Handler() http.Handler {
 			s.Log.Info("更新　抢先更新", "打开", in.On)
 			writeJSON(w, http.StatusOK, s.Update.Status())
 		})
-		authed("POST /api/update/install", func(w http.ResponseWriter, r *http.Request) {
+		admin("POST /api/update/install", func(w http.ResponseWriter, r *http.Request) {
 			// Outlives this request.
 			if err := s.Update.Install(context.WithoutCancel(r.Context())); err != nil {
 				writeError(w, http.StatusConflict, "no_update", err.Error())
@@ -279,55 +325,56 @@ func (s *Server) Handler() http.Handler {
 			writeJSON(w, http.StatusAccepted, s.Update.Status())
 		})
 	}
-	authed("GET /api/xiaomi", s.xiaomiStatus)
-	authed("DELETE /api/xiaomi", s.xiaomiUnlink)
-	authed("POST /api/xiaomi/qr", s.qrStart)
-	authed("GET /api/xiaomi/qr", s.qrStatus)
-	authed("DELETE /api/xiaomi/qr", s.qrCancel)
-	authed("GET /api/xiaomi/qr.png", s.qrImage)
-	authed("POST /api/xiaomi/password", s.passwordStart)
-	authed("GET /api/xiaomi/password", s.passwordStatus)
-	authed("DELETE /api/xiaomi/password", s.passwordCancel)
-	authed("POST /api/xiaomi/password/captcha", s.passwordCaptcha)
-	authed("GET /api/xiaomi/password/captcha.png", s.passwordCaptchaImage)
-	authed("POST /api/xiaomi/password/captcha/refresh", s.passwordCaptchaRefresh)
-	authed("POST /api/xiaomi/password/verify", s.passwordVerify)
-	authed("GET /api/devices", s.devices)
-	authed("GET /api/me", s.me)
-	authed("PUT /api/me", s.meRename)
-	authed("POST /api/devices/sync", s.devicesSync)
-	authed("PATCH /api/devices/{id}", s.deviceUpdate)
+	admin("GET /api/xiaomi", s.xiaomiStatus)
+	admin("DELETE /api/xiaomi", s.xiaomiUnlink)
+	admin("POST /api/xiaomi/qr", s.qrStart)
+	admin("GET /api/xiaomi/qr", s.qrStatus)
+	admin("DELETE /api/xiaomi/qr", s.qrCancel)
+	admin("GET /api/xiaomi/qr.png", s.qrImage)
+	admin("POST /api/xiaomi/password", s.passwordStart)
+	admin("GET /api/xiaomi/password", s.passwordStatus)
+	admin("DELETE /api/xiaomi/password", s.passwordCancel)
+	admin("POST /api/xiaomi/password/captcha", s.passwordCaptcha)
+	admin("GET /api/xiaomi/password/captcha.png", s.passwordCaptchaImage)
+	admin("POST /api/xiaomi/password/captcha/refresh", s.passwordCaptchaRefresh)
+	admin("POST /api/xiaomi/password/verify", s.passwordVerify)
+	member("GET /api/devices", s.devices)
+	admin("POST /api/devices/sync", s.devicesSync)
+	admin("PATCH /api/devices/{id}", s.deviceUpdate)
 	if s.Live != nil {
-		authed("GET /api/live", s.liveEvents)
+		member("GET /api/live", s.liveEvents)
 	}
-	authed("GET /api/observer", s.observerStatus)
-	authed("GET /api/commands", s.commands)
-	authed("PATCH /api/commands/{id}", s.commandUpdate)
-	authed("POST /api/devices/{id}/takeover-test", s.takeoverTest)
-	authed("GET /api/takeover/runs", s.takeoverRuns)
-	authed("GET /api/playing", s.playing)
-	authed("PUT /api/playing", s.playingUpdate)
-	authed("GET /api/listening", s.listening)
-	authed("PUT /api/listening", s.listeningUpdate)
+	admin("GET /api/observer", s.observerStatus)
+	admin("GET /api/commands", s.commands)
+	admin("PATCH /api/commands/{id}", s.commandUpdate)
+	admin("POST /api/devices/{id}/takeover-test", s.takeoverTest)
+	admin("GET /api/takeover/runs", s.takeoverRuns)
+	member("GET /api/playing", s.playing)
+	member("PUT /api/playing", s.playingUpdate)
+	member("GET /api/listening", s.listening)
+	member("PUT /api/listening", s.listeningUpdate)
 	if s.Dispatcher != nil {
-		authed("POST /api/devices/{id}/play", s.play)
-		authed("GET /api/devices/{id}/queue", s.queue)
+		member("POST /api/devices/{id}/play", s.play)
+		member("GET /api/devices/{id}/queue", s.queue)
 		if s.Engine != nil && s.Live != nil {
-			authed("GET /api/devices/{id}/handoff", s.speakerSnapshot)
-			authed("POST /api/devices/{id}/handoff", s.speakerReceive)
-			authed("POST /api/devices/{id}/handoff/pause", s.speakerPauseRun)
+			member("GET /api/devices/{id}/handoff", s.speakerSnapshot)
+			member("POST /api/devices/{id}/handoff", s.speakerReceive)
+			member("POST /api/devices/{id}/handoff/pause", s.speakerPauseRun)
 		}
-		authed("POST /api/devices/{id}/queue", s.queueChange)
+		member("POST /api/devices/{id}/queue", s.queueChange)
 	}
 	if s.Engine != nil {
-		authed("POST /api/devices/{id}/control", s.control)
-		authed("GET /api/devices/{id}/control", s.controlState)
+		member("POST /api/devices/{id}/control", s.control)
+		member("GET /api/devices/{id}/control", s.controlState)
 	}
 	if s.Home != nil {
-		authed("GET /api/home", s.homeStatus)
-		authed("PUT /api/home", s.homeSwitch)
-		authed("POST /api/home/token", s.homeToken)
-		ha := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.haAuth(h)) }
+		member("GET /api/home", s.homeStatus)
+		admin("PUT /api/home", s.homeSwitch)
+		admin("POST /api/home/token", s.homeToken)
+		ha := func(pattern string, h http.HandlerFunc) {
+			s.recordRoute(pattern, RouteHA)
+			mux.Handle(pattern, s.haAuth(h))
+		}
 		ha("GET /api/ha/state", s.haState)
 		ha("GET /api/ha/events", s.haEvents)
 		if s.Engine != nil {
@@ -339,146 +386,150 @@ func (s *Server) Handler() http.Handler {
 		}
 	}
 	if s.Lists != nil {
-		authed("GET /api/lists/covers", s.listCovers)
-		authed("GET /api/lists/{id}/cover", s.listCover)
+		member("GET /api/lists/covers", s.listCovers)
+		member("GET /api/lists/{id}/cover", s.listCover)
+		admin("PUT /api/lists/{id}/managers", s.listManagersSet)
 	}
-	authed("PUT /api/library/cast", s.castUpdate)
+	admin("PUT /api/library/cast", s.castUpdate)
 	if s.Library != nil && s.Router != nil {
-		authed("GET /api/library", s.libraryStatus)
-		authed("PUT /api/library/sources", s.librarySources)
-		authed("GET /api/library/search", s.librarySearch)
-		authed("POST /api/library/scan", s.libraryScan)
-		authed("POST /api/library/forget-empty", s.libraryForgetEmpty)
-		authed("PUT /api/library/every", s.libraryEvery)
-		authed("PUT /api/library/tracks/{id}/lyrics", s.lyricsOffset)
+		member("GET /api/library", s.libraryStatus)
+		admin("PUT /api/library/sources", s.librarySources)
+		member("GET /api/library/search", s.librarySearch)
+		admin("POST /api/library/scan", s.libraryScan)
+		admin("POST /api/library/forget-empty", s.libraryForgetEmpty)
+		admin("PUT /api/library/every", s.libraryEvery)
+		admin("PUT /api/library/tracks/{id}/lyrics", s.lyricsOffset)
 		if s.Stream != nil {
-			authed("GET /api/here", s.hereList)
-			authed("GET /api/here/audio", s.hereAudio)
+			member("GET /api/here", s.hereList)
+			member("GET /api/here/audio", s.hereAudio)
 		}
-		authed("GET /api/library/missing", s.libraryMissing)
-		authed("GET /api/library/missing.csv", s.libraryMissingCSV)
-		authed("POST /api/library/missing/dismiss", s.libraryMissingDismiss)
-		authed("POST /api/library/playlists/{guid}/tracks", s.libraryPlaylistAdd)
-		authed("GET /api/library/shelf", s.libraryShelf)
-		authed("GET /api/library/albums", s.libraryCatalog)
-		authed("GET /api/library/artists", s.libraryCatalog)
-		authed("GET /api/library/albums/{id}", s.libraryAlbum)
-		authed("GET /api/library/artist", s.libraryArtist)
-		authed("GET /api/library/favorites", s.libraryFavorites)
-		authed("GET /api/library/playlists", s.libraryPlaylists)
-		authed("GET /api/library/playlists/{guid}", s.libraryPlaylist)
-		authed("GET /api/library/online", s.librarySearchOnline)
-		authed("GET /api/library/online/albums", s.onlineShelves("album"))
-		authed("GET /api/library/online/artists", s.onlineShelves("artist"))
-		authed("GET /api/library/online/artists/{source}/{id}/albums", s.onlineArtistAlbums)
-		authed("GET /api/library/tracks/{id}/lyrics", s.libraryLyrics)
-		authed("POST /api/route/try", s.routeTry)
-		authed("GET /api/intent", s.intentGuide)
-		authed("POST /api/intent", s.intentExplain)
-		authed("GET /api/library/tracks/{id}/favorite", s.isFavorite)
-		authed("PUT /api/library/tracks/{id}/favorite", s.favorite)
-		authed("GET /api/library/online/favorite", s.onlineFavorite)
-		authed("PUT /api/library/online/favorite", s.onlineFavoriteSet)
-		authed("GET /api/lists", s.listsView)
-		authed("PUT /api/lists/home", s.listsHome)
-		authed("POST /api/lists/copy-feiniu", s.listsCopy)
-		authed("POST /api/lists", s.listCreate)
-		authed("POST /api/lists/playlist-writes", s.writePlaylists)
-		authed("PATCH /api/lists/{id}", s.listRename)
-		authed("DELETE /api/lists/{id}", s.listDelete)
-		authed("POST /api/lists/{id}/items", s.listAdd)
-		authed("DELETE /api/lists/{id}/items", s.listRemove)
-		authed("GET /api/lists/{id}", s.listDetail)
-		authed("PUT /api/lists/{id}/cover", s.listCover)
-		authed("DELETE /api/lists/{id}/cover", s.listCover)
-		authed("PUT /api/lists/{id}/random-exclusion", s.listRandomExclusion)
-		authed("PUT /api/lists/{id}/listening", s.listListening)
-		authed("PUT /api/lists/{id}/progress", s.playlistProgress)
-		authed("GET /api/lists/{id}/missing.csv", s.listLacking)
-		authed("POST /api/lists/import", s.listImport)
-		authed("GET /api/lists/netease", s.neteaseLists)
-		authed("GET /api/lists/netease/mine", s.neteaseMine)
-		authed("POST /api/lists/netease", s.neteaseFollow)
-		authed("POST /api/lists/{id}/sync", s.listSync)
+		member("GET /api/library/missing", s.libraryMissing)
+		member("GET /api/library/missing.csv", s.libraryMissingCSV)
+		admin("POST /api/library/missing/dismiss", s.libraryMissingDismiss)
+		member("POST /api/library/playlists/{guid}/tracks", s.libraryPlaylistAdd)
+		member("GET /api/library/shelf", s.libraryShelf)
+		member("GET /api/library/albums", s.libraryCatalog)
+		member("GET /api/library/artists", s.libraryCatalog)
+		member("GET /api/library/tracks", s.libraryCatalog) // 全部歌曲，每页 50 首
+		member("GET /api/library/albums/{id}", s.libraryAlbum)
+		member("GET /api/library/artist", s.libraryArtist)
+		member("GET /api/library/favorites", s.libraryFavorites)
+		member("GET /api/library/playlists", s.libraryPlaylists)
+		member("GET /api/library/playlists/{guid}", s.libraryPlaylist)
+		member("GET /api/library/online", s.librarySearchOnline)
+		member("GET /api/library/online/albums", s.onlineShelves("album"))
+		member("GET /api/library/online/artists", s.onlineShelves("artist"))
+		member("GET /api/library/online/artists/{source}/{id}/albums", s.onlineArtistAlbums)
+		member("GET /api/library/tracks/{id}/lyrics", s.libraryLyrics)
+		member("POST /api/route/try", s.routeTry)
+		member("GET /api/intent", s.intentGuide)
+		member("POST /api/intent", s.intentExplain)
+		member("GET /api/library/tracks/{id}/favorite", s.isFavorite)
+		member("PUT /api/library/tracks/{id}/favorite", s.favorite)
+		member("GET /api/library/online/favorite", s.onlineFavorite)
+		member("PUT /api/library/online/favorite", s.onlineFavoriteSet)
+		member("GET /api/lists", s.listsView)
+		admin("PUT /api/lists/home", s.listsHome)
+		admin("POST /api/lists/copy-feiniu", s.listsCopy)
+		member("POST /api/lists", s.listCreate)
+		admin("POST /api/lists/playlist-writes", s.writePlaylists)
+		member("PATCH /api/lists/{id}", s.listRename)
+		member("DELETE /api/lists/{id}", s.listDelete)
+		member("POST /api/lists/{id}/items", s.listAdd)
+		member("DELETE /api/lists/{id}/items", s.listRemove)
+		member("GET /api/lists/{id}", s.listDetail)
+		member("PUT /api/lists/{id}/cover", s.listCover)
+		member("DELETE /api/lists/{id}/cover", s.listCover)
+		member("PUT /api/lists/{id}/random-exclusion", s.listRandomExclusion)
+		member("PUT /api/lists/{id}/listening", s.listListening)
+		member("PUT /api/lists/{id}/progress", s.playlistProgress)
+		member("GET /api/lists/{id}/missing.csv", s.listLacking)
+		member("POST /api/lists/import", s.listImport)
+		member("GET /api/lists/netease", s.neteaseLists)
+		member("GET /api/lists/netease/mine", s.neteaseMine)
+		admin("POST /api/lists/netease", s.neteaseFollow)
+		admin("POST /api/lists/{id}/sync", s.listSync)
 		if s.Hooks != nil {
-			authed("GET /api/hooks", s.hooksView)
-			authed("POST /api/hooks", s.hookPut)
-			authed("POST /api/hooks/preview", s.hookPreview)
-			authed("PUT /api/hooks/{id}", s.hookPut)
-			authed("DELETE /api/hooks/{id}", s.hookDelete)
-			authed("POST /api/hooks/{id}/secret", s.hookSecret)
-			authed("POST /api/hooks/{id}/try", s.hookTry)
+			admin("GET /api/hooks", s.hooksView)
+			admin("POST /api/hooks", s.hookPut)
+			admin("POST /api/hooks/preview", s.hookPreview)
+			admin("PUT /api/hooks/{id}", s.hookPut)
+			admin("DELETE /api/hooks/{id}", s.hookDelete)
+			admin("POST /api/hooks/{id}/secret", s.hookSecret)
+			admin("POST /api/hooks/{id}/try", s.hookTry)
 		}
-		authed("GET /api/charts", s.charts)
-		authed("GET /api/charts/{platform}", s.chartsOf)
-		authed("POST /api/charts/{platform}/{key}/save", s.chartSave)
-		authed("GET /api/sources", s.sourceList)
-		authed("PATCH /api/sources/{name}", s.sourceUpdate)
+		member("GET /api/charts", s.charts)
+		member("GET /api/charts/{platform}", s.chartsOf)
+		member("POST /api/charts/{platform}/{key}/save", s.chartSave)
+		admin("GET /api/sources", s.sourceList)
+		admin("PATCH /api/sources/{name}", s.sourceUpdate)
 		if s.Subsonic != nil {
-			authed("GET /api/sources/subsonic", s.subsonicList)
-			authed("POST /api/sources/subsonic/try", s.subsonicTry)
-			authed("POST /api/sources/subsonic", s.subsonicSave)
-			authed("PUT /api/sources/subsonic/{id}", s.subsonicSave)
-			authed("DELETE /api/sources/subsonic/{id}", s.subsonicDelete)
-			authed("PUT /api/sources/subsonic/{id}/keep", s.subsonicKeep)
-			authed("PUT /api/sources/subsonic/{id}/badge", s.subsonicBadge)
-			authed("GET /api/sources/subsonic/{id}/search", s.subsonicSearch)
+			admin("GET /api/sources/subsonic", s.subsonicList)
+			admin("POST /api/sources/subsonic/try", s.subsonicTry)
+			admin("POST /api/sources/subsonic", s.subsonicSave)
+			admin("PUT /api/sources/subsonic/{id}", s.subsonicSave)
+			admin("DELETE /api/sources/subsonic/{id}", s.subsonicDelete)
+			admin("PUT /api/sources/subsonic/{id}/keep", s.subsonicKeep)
+			admin("PUT /api/sources/subsonic/{id}/badge", s.subsonicBadge)
+			admin("GET /api/sources/subsonic/{id}/search", s.subsonicSearch)
 		}
-		authed("GET /api/acquire", s.acquireOverview)
-		authed("PUT /api/acquire/settings", s.acquireSettingsSave)
-		authed("POST /api/acquire/tasks", s.acquireEnqueue)
-		authed("POST /api/acquire/tasks/retry", s.acquireRetry)
-		authed("POST /api/acquire/scan", s.acquireScan)
-		authed("POST /api/acquire/missing", s.acquireMissing)
-		authed("DELETE /api/acquire/tasks", s.acquireClear)
+		admin("GET /api/acquire", s.acquireOverview)
+		admin("PUT /api/acquire/settings", s.acquireSettingsSave)
+		admin("POST /api/acquire/tasks", s.acquireEnqueue)
+		admin("POST /api/acquire/tasks/retry", s.acquireRetry)
+		admin("POST /api/acquire/scan", s.acquireScan)
+		admin("POST /api/acquire/missing", s.acquireMissing)
+		admin("DELETE /api/acquire/tasks", s.acquireClear)
 		if s.Comments != nil {
-			authed("GET /api/comments", s.songComments)
-			authed("GET /api/comments/settings", s.commentsSettings)
-			authed("PUT /api/comments/settings", s.commentsSave)
+			member("GET /api/comments", s.songComments)
+			admin("GET /api/comments/settings", s.commentsSettings)
+			admin("PUT /api/comments/settings", s.commentsSave)
 		}
-		authed("PUT /api/sources/quality", s.qualityUpdate)
-		authed("PUT /api/library/fill", s.fillUpdate)
-		authed("GET /api/online/lyrics", s.onlineLyrics)
-		authed("POST /api/online/prepared", s.onlinePrepared)
-		authed("PUT /api/sources/order", s.sourceOrder)
-		authed("GET /api/lx", s.lxStatus)
-		authed("PUT /api/lx", s.lxSave)
+		admin("PUT /api/sources/quality", s.qualityUpdate)
+		admin("PUT /api/library/fill", s.fillUpdate)
+		member("GET /api/online/lyrics", s.onlineLyrics)
+		member("POST /api/online/prepared", s.onlinePrepared)
+		admin("PUT /api/sources/order", s.sourceOrder)
+		admin("GET /api/lx", s.lxStatus)
+		admin("PUT /api/lx", s.lxSave)
 		if s.Netease != nil {
-			authed("GET /api/sources/netease/account", s.neteaseAccount)
-			authed("DELETE /api/sources/netease/account", s.neteaseLogout)
-			authed("POST /api/sources/netease/account", s.neteaseSignIn)
-			authed("POST /api/sources/netease/qr", s.neteaseStart)
-			authed("GET /api/sources/netease/qr", s.neteaseQR)
-			authed("DELETE /api/sources/netease/qr", s.neteaseCancel)
+			admin("GET /api/sources/netease/account", s.neteaseAccount)
+			admin("DELETE /api/sources/netease/account", s.neteaseLogout)
+			admin("POST /api/sources/netease/account", s.neteaseSignIn)
+			admin("POST /api/sources/netease/qr", s.neteaseStart)
+			admin("GET /api/sources/netease/qr", s.neteaseQR)
+			admin("DELETE /api/sources/netease/qr", s.neteaseCancel)
 		}
 	}
-	authed("GET /api/storage", s.storage)
-	authed("DELETE /api/storage/{kind}", s.storageClear)
-	authed("PUT /api/storage/transcode", s.storageTranscode)
-	authed("PUT /api/storage/songs", s.storageSongs)
+	admin("GET /api/storage", s.storage)
+	admin("DELETE /api/storage/{kind}", s.storageClear)
+	admin("PUT /api/storage/transcode", s.storageTranscode)
+	admin("PUT /api/storage/songs", s.storageSongs)
 	if s.Cache != nil {
-		authed("GET /api/cache", s.cacheStatus)
-		authed("PUT /api/cache", s.cacheLimit)
-		authed("DELETE /api/cache", s.cacheClear)
+		admin("GET /api/cache", s.cacheStatus)
+		admin("PUT /api/cache", s.cacheLimit)
+		admin("DELETE /api/cache", s.cacheClear)
 	}
 	if s.Feiniu != nil && s.Library != nil {
-		authed("GET /api/feiniu", s.feiniuStatus)
-		authed("GET /api/feiniu/discover", s.feiniuDiscover)
-		authed("POST /api/feiniu", s.feiniuLogin)
-		authed("DELETE /api/feiniu", s.feiniuLogout)
-		authed("GET /api/cover/find", s.findCover)
-		authed("GET /api/cover/{id}", s.cover)
-		authed("GET /api/library/servers", s.mediaList)
-		authed("POST /api/library/servers/{kind}", s.mediaLogin)
-		authed("DELETE /api/library/servers/{kind}", s.mediaLogout)
-		authed("GET /api/tech", s.tech)
-		authed("GET /api/versions", s.versions)
+		admin("GET /api/feiniu", s.feiniuStatus)
+		admin("GET /api/feiniu/discover", s.feiniuDiscover)
+		admin("POST /api/feiniu", s.feiniuLogin)
+		admin("DELETE /api/feiniu", s.feiniuLogout)
+		member("GET /api/cover/find", s.findCover)
+		member("GET /api/cover/{id}", s.cover)
+		admin("GET /api/library/servers", s.mediaList)
+		admin("POST /api/library/servers/{kind}", s.mediaLogin)
+		admin("DELETE /api/library/servers/{kind}", s.mediaLogout)
+		member("GET /api/tech", s.tech)
+		member("GET /api/versions", s.versions)
 	}
 	if s.Stream != nil {
 		// Speakers fetch audio without a login; the unguessable token is the access control.
 		mux.Handle("GET /stream/", s.Stream)
 		mux.HandleFunc("GET /stream/_probe/{nonce}", s.probeServe) // 「试一下」走和音箱一样的路径
 	}
+
+	s.mountClientV1(mux)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "没有这个接口")
@@ -585,16 +636,48 @@ func (s *Server) bearer(r *http.Request) bool {
 	return ok && subtle.ConstantTimeCompare([]byte(got), []byte(s.Token)) == 1
 }
 
+// clientDeviceBearer 校验已授权原生客户端设备令牌，放行 /api/* 管理接口。
+func (s *Server) clientDeviceBearer(r *http.Request) bool {
+	if s.Store == nil {
+		return false
+	}
+	token := extractBearerToken(r)
+	if token == "" {
+		return false
+	}
+	sum := sha256.Sum256([]byte(token))
+	dev, err := s.Store.ClientDeviceByToken(r.Context(), sum[:])
+	if err != nil {
+		return false
+	}
+	s.touchClientAsync(dev.ID, detectClientLink(r))
+	return true
+}
+
 func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	need, err := s.setupRequired(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	multiUser := false
+	if s.Store != nil {
+		if has, herr := s.Store.HasMembers(r.Context()); herr == nil {
+			multiUser = has
+		}
+	}
+	p, _, authedOK := s.resolvePrincipal(r)
+	authed := !need && authedOK
 	body := map[string]any{
 		"setup_required": need,
-		"authenticated":  !need && (s.cookieSession(r) || s.bearer(r)),
+		"authenticated":  authed,
+		"multi_user":     multiUser,
 		"build":          s.Build,
+	}
+	if authed {
+		userObj, canObj := s.buildUserCapabilities(r.Context(), p)
+		body["user"] = userObj
+		body["can"] = canObj
 	}
 	if need {
 		s.showSetupCode()
@@ -607,7 +690,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, body)
+	s.writeIdentity(w, r, p, body)
 }
 
 // showSetupCode puts the code at the end of the log when somebody opens the setup page, at
@@ -635,8 +718,11 @@ func clientKey(r *http.Request) string {
 	return host
 }
 
-func (s *Server) throttled(w http.ResponseWriter, r *http.Request) bool {
-	if ok, wait := s.limiter.Allow(clientKey(r), time.Now()); !ok {
+func (s *Server) throttledBy(w http.ResponseWriter, lim *auth.Limiter, key string) bool {
+	if lim == nil {
+		return false
+	}
+	if ok, wait := lim.Allow(key, time.Now()); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 		writeError(w, http.StatusTooManyRequests, "throttled", fmt.Sprintf("试得太多了，%d 分钟后再试", max(1, int(wait.Round(time.Minute)/time.Minute))))
 		return true
@@ -644,12 +730,24 @@ func (s *Server) throttled(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-// startSession signs the browser in. A session that is not to outlive the browser leaves the
+func (s *Server) throttledKey(w http.ResponseWriter, key string) bool {
+	return s.throttledBy(w, s.limiter, key)
+}
+
+func (s *Server) throttled(w http.ResponseWriter, r *http.Request) bool {
+	return s.throttledKey(w, clientKey(r))
+}
+
+// startSession signs the browser in for userID. A session that is not to outlive the browser leaves the
 // cookie without an end.
 func (s *Server) startSession(w http.ResponseWriter, r *http.Request, ttl time.Duration) error {
+	return s.startSessionForUser(w, r, 1, ttl)
+}
+
+func (s *Server) startSessionForUser(w http.ResponseWriter, r *http.Request, userID int64, ttl time.Duration) error {
 	tok := auth.NewToken()
 	exp := time.Now().Add(ttl)
-	if err := s.Store.CreateSession(r.Context(), tok, exp, deviceName(r.UserAgent())); err != nil {
+	if err := s.Store.CreateSessionForUser(r.Context(), userID, tok, exp, deviceName(r.UserAgent())); err != nil {
 		return err
 	}
 	_ = s.Store.PruneSessions(r.Context(), time.Now())
@@ -712,38 +810,96 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Username string `json:"username"`
 		Password string `json:"password"`
 		Remember *bool  `json:"remember"`
 	}
-	if !readJSON(w, r, &req) || s.throttled(w, r) {
+	if !readJSON(w, r, &req) {
 		return
 	}
-	cred, err := s.Store.AdminCredential(r.Context())
+	uname := strings.TrimSpace(req.Username)
+	ipKey := clientKey(r)
+	userKey := ipKey + "|" + strings.ToLower(uname)
+	if uname != "" {
+		if s.throttledKey(w, userKey) || s.throttledBy(w, s.ipLimiter, ipKey) {
+			return
+		}
+	} else if s.throttledKey(w, ipKey) || s.throttledBy(w, s.ipLimiter, ipKey) {
+		return
+	}
+
+	if uname == "" && s.usernameRequired(r.Context()) {
+		writeError(w, http.StatusBadRequest, "username_required", "已经有家庭成员了，管理员也要填用户名")
+		return
+	}
+	var u store.User
+	var err error
+	if uname == "" {
+		u, err = s.Store.AdminUser(r.Context())
+	} else {
+		u, err = s.Store.UserByUsername(r.Context(), uname)
+	}
 	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusConflict, "setup_required", "还没有设置管理密码")
+		need, _ := s.setupRequired(r.Context())
+		if need {
+			writeError(w, http.StatusConflict, "setup_required", "还没有设置管理密码")
+			return
+		}
+		now := time.Now()
+		if uname != "" {
+			s.limiter.Fail(userKey, now)
+		} else {
+			s.limiter.Fail(ipKey, now)
+		}
+		s.ipLimiter.Fail(ipKey, now)
+		msg := "密码不对"
+		if uname != "" {
+			msg = "用户名或密码不对"
+		}
+		writeError(w, http.StatusUnauthorized, "bad_password", msg)
 		return
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	if !auth.Verify(req.Password, cred.Hash, cred.Salt, cred.Iterations) {
-		s.limiter.Fail(clientKey(r), time.Now())
-		writeError(w, http.StatusUnauthorized, "bad_password", "密码不对")
+	if u.Disabled || !auth.Verify(req.Password, u.PasswordHash, u.Salt, u.Iterations) {
+		now := time.Now()
+		if uname != "" {
+			s.limiter.Fail(userKey, now)
+		} else {
+			s.limiter.Fail(ipKey, now)
+		}
+		s.ipLimiter.Fail(ipKey, now)
+		msg := "密码不对"
+		if uname != "" {
+			msg = "用户名或密码不对"
+		}
+		writeError(w, http.StatusUnauthorized, "bad_password", msg)
 		return
 	}
-	s.limiter.Reset(clientKey(r))
+	if uname != "" {
+		s.limiter.Reset(userKey)
+	} else {
+		s.limiter.Reset(ipKey)
+	}
 	ttl := time.Duration(sessionTTL)
 	if req.Remember != nil && *req.Remember {
 		ttl = keptTTL
 	} else if req.Remember != nil {
 		ttl = visitTTL
 	}
-	if err := s.startSession(w, r, ttl); err != nil {
+	if err := s.startSessionForUser(w, r, u.ID, ttl); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"authenticated": true})
+	p := userPrincipal(u, "", "")
+	userObj, canObj := s.buildUserCapabilities(r.Context(), p)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authenticated": true,
+		"user":          userObj,
+		"can":           canObj,
+	})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -762,12 +918,17 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) || s.throttled(w, r) {
 		return
 	}
-	cred, err := s.Store.AdminCredential(r.Context())
+	p, ok := principalFromContext(r.Context())
+	if !ok || p.UserID <= 0 {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "请先登录")
+		return
+	}
+	u, err := s.Store.UserByID(r.Context(), p.UserID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	if !auth.Verify(req.Current, cred.Hash, cred.Salt, cred.Iterations) {
+	if !auth.Verify(req.Current, u.PasswordHash, u.Salt, u.Iterations) {
 		s.limiter.Fail(clientKey(r), time.Now())
 		writeError(w, http.StatusUnauthorized, "bad_password", "当前密码不对")
 		return
@@ -777,14 +938,27 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "weak_password", "新密码至少 8 位")
 		return
 	}
-	if err := s.Store.SetAdminCredential(r.Context(), store.AdminCredential{Hash: hash, Salt: salt, Iterations: auth.Iterations}, true); err != nil {
+	if err := s.Store.SetUserPassword(r.Context(), u.ID, store.AdminCredential{Hash: hash, Salt: salt, Iterations: auth.Iterations}); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	_ = s.Store.DeleteAllSessions(r.Context())
-	if err := s.startSession(w, r, sessionTTL); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
+	// 改完踢掉自己的其他网页会话和原生端设备，只保留当前这台。
+	if p.SessionToken != "" {
+		_ = s.Store.DeleteUserSessionsExcept(r.Context(), u.ID, p.SessionToken)
+		_ = s.Store.RevokeUserClientDevices(r.Context(), u.ID, time.Now().UTC())
+	} else if p.DeviceID != "" {
+		_ = s.Store.DeleteUserSessions(r.Context(), u.ID)
+		_ = s.Store.RevokeUserClientDevicesExcept(r.Context(), u.ID, p.DeviceID, time.Now().UTC())
+	} else {
+		_ = s.Store.DeleteUserSessions(r.Context(), u.ID)
+		_ = s.Store.RevokeUserClientDevices(r.Context(), u.ID, time.Now().UTC())
+		if err := s.startSessionForUser(w, r, u.ID, sessionTTL); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+	}
+	if s.Log != nil {
+		s.Log.Info("成员　修改密码", "用户", u.Username)
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -863,6 +1037,10 @@ func (s *Server) qrImage(w http.ResponseWriter, r *http.Request) {
 // --- devices ---
 
 func (s *Server) devices(w http.ResponseWriter, r *http.Request) {
+	if p, ok := principalFromContext(r.Context()); ok && p.IsLocalPlayer() {
+		writeJSON(w, http.StatusOK, map[string]any{"devices": []any{}, "takeover_supported": false})
+		return
+	}
 	devs, err := s.Store.Devices(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
@@ -1034,18 +1212,7 @@ func (s *Server) csrf(next http.Handler) http.Handler {
 }
 
 func (s *Server) auth(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.bearer(r) {
-			next.ServeHTTP(w, r)
-			return
-		}
-		if s.cookieSession(r) {
-			s.csrf(next).ServeHTTP(w, r)
-			return
-		}
-		w.Header().Set("WWW-Authenticate", `Bearer realm="trackferry"`)
-		writeError(w, http.StatusUnauthorized, "unauthorized", "请先登录")
-	})
+	return s.requireRole(RouteMember, next)
 }
 
 func securityHeaders(next http.Handler) http.Handler {

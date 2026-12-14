@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.tv.material3.Text
@@ -200,7 +199,7 @@ internal fun CommentsPanel(nas: NasConnection, title: String, artist: String, on
             FitText("共 ${likes(first.total)} 条 · ${first.source}", Modifier.padding(bottom = 5.dp), color = Muted, fontSize = 14.sp)
         }
         LazyColumn(state = list, contentPadding = PaddingValues(horizontal = 5.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            itemsIndexed(items, key = { _, c -> c.id }) { _, c ->
+            keyedItemsIndexed(items, key = { _, c -> c.id }) { _, c ->
                 // 能聚焦才能用遥控器往下走；按确定什么也不做
                 FerryTile(Modifier.fillMaxWidth(), {}) {
                     Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {

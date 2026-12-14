@@ -49,7 +49,7 @@ internal enum class TvGlyph { Back, Play, Pause, Previous, Next, Shuffle, Repeat
 internal fun GlyphButton(label: String, glyph: TvGlyph, modifier: Modifier = Modifier, size: Dp = 38.dp,
                          glass: Boolean = false, selected: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    Surface(onClick = onClick, enabled = enabled, modifier = modifier.size(size).onFocusChanged { focused = it.isFocused }
+    Surface(onClick = onClick, enabled = enabled, modifier = modifier.tapToClick(enabled = enabled, onClick = onClick).size(size).onFocusChanged { focused = it.isFocused }
         .semantics { contentDescription = label }.then(if (focused || glass) Modifier.border(if (focused) 1.8.dp else 1.dp, StageGlass, CircleShape) else Modifier),
         shape = ClickableSurfaceDefaults.shape(CircleShape),
         colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.White.copy(alpha = .16f)),
@@ -124,7 +124,7 @@ internal fun StageTile(modifier: Modifier, enabled: Boolean = true, quiet: Boole
         else -> Modifier.border(.8.dp, rim, shape)
     }
     Surface(onClick = onClick, onLongClick = onLongClick, enabled = enabled,
-        modifier = modifier.onFocusChanged { focused = it.isFocused }.clip(shape).then(edge),
+        modifier = modifier.tapToClick(enabled = enabled, onLongClick = onLongClick, onClick = onClick).onFocusChanged { focused = it.isFocused }.clip(shape).then(edge),
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(containerColor = if (quiet) Color.Transparent else Backdrop, focusedContainerColor = Color(0xFF2A3846)),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = 1f)) { content() }

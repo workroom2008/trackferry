@@ -1,13 +1,43 @@
 # 接口
 
+## 播放体验
+
+登录网页或原生客户端后，当前设备可使用「纯听模式」或「全功能模式」。
+账号策略由管理员设置，设备当前模式由当前会话或设备令牌保存。
+
+网页使用 `PUT /api/me/experience`，原生客户端使用
+`PUT /api/client/v1/me/experience`。网页只接受带防跨站请求头的当前 Cookie，原生只接受设备令牌。请求只传 `mode`。
+
+```json
+{"mode":"local_player"}
+```
+
+`local_player` 只允许当前设备本机播放。`home_control` 沿用家庭设备、
+投放和接力功能。被管理员锁定为纯听的账号无法写入
+`home_control`。模式接口只改变当前登录设备，不会停止已经在家庭设备上
+播放的歌曲。
+
+`GET /api/session` 和 `GET /api/client/v1/me` 带 `X-TrackFerry-Experience: 1` 时，已登录的个人身份会增加 `server_id` 和 `experience`。`experience` 含 `policy`、`mode`、`can_change_mode`。写入模式返回 `{"experience":{"policy":"switchable","mode":"local_player","can_change_mode":true}}`。同一 Cookie 的页面共享选择，不同凭据各自保存。
+
+全功能管理员使用同一请求头读取 `GET /api/users`，每人增加 `experience_policy`。`POST /api/users`、`PATCH /api/users/{id}` 可提交 `local_only` 或 `switchable`。新建未传默认可切换，修改未传保留原值。收回权限会将成员全部凭据切入纯听并终止家庭订阅，解除后保留各端纯听状态。尝试锁定管理员返回 `409 admin_protected`。非法策略或模式分别返回 `400 bad_experience_policy` 和 `400 bad_experience_mode`。
+
+服务端在角色和 CSRF 校验后执行模式校验，兼容旧客户端。纯听时家庭操作、快照和事件流返回 `403 local_only`。`GET /api/devices`、`GET /api/client/v1/outputs` 返回 `200` 和空列表。曲库、在线来源、本机取流、共享歌单、收藏、本人登录设备管理和应用更新仍按原授权使用。
+
 管理页使用的 JSON 接口，也可以给脚本用。接口可能随版本调整。
 
-## 鉴权
+## 鉴权与角色
 
 - 浏览器：登录后的会话 Cookie，写操作加请求头 `X-Requested-With: trackferry`。
-- 脚本：`Authorization: Bearer <data/private/admin_token 的内容>`。
+- 原生客户端：通过 `/api/client/v1/auth` 或配对换取的设备专属 `Authorization: Bearer <设备令牌>`，按所属用户角色鉴权。
 
-错误返回 `{"error": "代号", "message": "给人看的说明"}`。
+## 原生客户端更新
+
+原生客户端通过 `/api/client/v1/update` 查看版本。安卓使用 `platform=android&arch=universal`，Windows 使用 `platform=windows&arch=x64`。状态分为 `server` 和 `app`。成员可更新自己的 App，只有管理员可通过 `POST /api/client/v1/update/server/check` 和 `POST /api/client/v1/update/server/install` 检查、安装服务端更新。
+
+`POST /api/client/v1/update/app` 准备服务端当前版本的安装包，`GET /api/client/v1/update/app/file` 下载。安装包就绪时返回 SHA-256 和签名，下载响应支持 `Range`、`If-Range`，`ETag` 为包的 SHA-256。已登录的网页也可以准备和下载安装包。实时连接携带平台参数时，状态变化通过 `update` 事件发送。细节见 [原生客户端 API](openapi-client-v1.yaml)。
+- 脚本：`Authorization: Bearer <data/private/admin_token 的内容>`，权限等同管理员。
+
+所有接口在服务端按角色表划分 `member`（成员可用）与 `admin`（仅管理员）；成员访问管理员接口统一返回 `403 forbidden`（「这需要管理员来做」）；歌单删改受管理者保护时返回 `403 list_locked`。错误统一返回 `{"error": "代号", "message": "给人看的说明"}`。
 
 ## 无需登录
 
@@ -16,7 +46,7 @@
 | `GET /healthz/live` | 进程在运行 |
 | `GET /healthz/ready` | 数据库与目录可用，含版本 |
 | `GET /api/session` | 登录状态与版本 |
-| `POST /api/setup` · `/api/login` · `/api/logout` | 初始化、登录、退出。登录可带 `remember`：`true` 180 天，`false` 随浏览器关闭失效（最长 12 小时），不写 30 天 |
+| `POST /api/setup` · `/api/login` · `/api/logout` | 初始化、登录、退出。登录可带 `remember`：`true` 180 天，`false` 随浏览器关闭失效（最长 12 小时），不写 30 天。有家庭成员时必须带 `username`，否则返回 `400 username_required`；`/api/client/v1/auth` 同样如此 |
 | `GET /stream/<令牌>` | 音箱取歌 |
 
 ## 点歌与音箱
@@ -60,6 +90,7 @@
 | `GET /api/online/lyrics?key=` | 在线歌的歌词，先问它自己的平台，再找曲库和别的平台 |
 | `GET /api/tech?track=\|online=[&kbps=&codec=]` · `GET /api/versions?title=&artist=` | 一首歌的格式、码率、音质档位；同一首歌在曲库和各平台的版本，供“换个版本” |
 | `GET /api/cover/find?title=&artist=&album=` | 没封面的歌按歌名找一张，回图片地址，找不到 404 |
+| `GET /api/library/tracks?page=&size=&sort=name\|added` | 「全部歌曲」一页：`sort=name` 按歌名，否则按收录时间新的在前；`size` 默认 50，取值 10～100；回 `items/page/pages/total` |
 | `GET·PUT /api/library/tracks/{id}/lyrics` | 歌词，`offset_ms` 为正表示提前；PUT `{"offset_ms":500}` 记下偏移 |
 | `GET /api/library/missing` · `/api/library/missing.csv` | 缺歌清单，不含已补上和移除的；导出同一份 |
 | `POST /api/library/missing/dismiss` `{"title":"","artist":"","back":false}` | 从缺歌清单移除；`back` 为撤销 |
@@ -162,6 +193,8 @@
 
 ## Android TV
 
+电视服务启用后，网页端口也挂载 `/api/tv/v1/`，供 HTTPS 反代转发。探测响应中 `web` 为真时使用代理地址，媒体和控制请求仍须携带已配对电视的 Bearer 令牌。网页端口、非局域网或带转发标记的配对请求，须由全功能管理员向 `POST /api/tv/devices` 同时提交 `code` 和 `password`。未提供密码返回 `403 tv_password_required`，验证失败返回 `403 bad_password` 并计入限流。密码不会经过电视。局域网直连原有配对流程保留。
+
 Android TV 使用独立的 HTTPS 端口（默认 `18562`）。`/api/tv/v1/info` 用于发现后的探测，`POST /api/tv/v1/pair`、`/pair/status` 和 `/pair/cancel` 用于配对。`/api/tv/v1/shelf`、`/search`、`/playlists`、`/queue`、`/cover/{id}`、`/cover/find?title=&artist=&album=`（没封面的歌按歌名找，直接回图片，找不到回 404）、`/sources`（在线平台和自己加的音乐服务器的名字）、`/lyrics/{id}`、`/audio?track=`，以及和网页同一份的 `/online`（搜在线音源）、`/online/albums`、`/online/artists`、`/online/artists/{source}/{id}/albums`（在线专辑和歌手，点开用 `/queue?source=playlist&id=album:kuwo:1287` 这样放）、`/online-lyrics`、`/tech`、`/versions`、`/comments`、`POST /online-prepared`（播放列表的预载情况，和网页的 `/api/online/prepared` 同样），只接受 TV 设备凭据。手机遥控电视时，电视用 `POST /api/tv/v1/sync` 定时报告播放状态并取回待办指令，`GET /pending?command=` 查一条指令是否还在等，`POST /resolve` 把队列里的条目换成歌曲信息。管理员从 Web 端的 `/api/tv/devices` 查看或确认配对，经 `/api/tv/devices/{id}` 撤销。
 
 已配对设备可通过 `GET /api/tv/v1/tracks/{id}/favorite` 查收藏状态，通过同一路径的 `PUT` 设置 `{"on":true}` 或 `{"on":false}`，并用 `POST /api/tv/v1/playlists/{guid}/tracks` 把 `{"track_id":123}` 加入现有歌单。加入成功后返回 `changed`，歌曲已在歌单中时返回 `false`。
@@ -179,8 +212,14 @@ Android TV 使用独立的 HTTPS 端口（默认 `18562`）。`/api/tv/v1/info` 
 | `GET·DELETE /api/xiaomi` | 关联状态、解除 |
 | `/api/xiaomi/qr`、`/qr.png` | 扫码登录 |
 | `/api/xiaomi/password`、`/captcha`、`/verify` | 密码登录 |
-| `POST /api/password` | 改管理密码 |
-| `GET·PUT /api/me` `{"name":"客厅 iPad"}` | 这台浏览器的名字（登录时按设备自动起，重名加 2、3）；改名 1 到 20 个字，只影响这一台。脚本令牌没有名字 |
+| `POST /api/password` · `PUT /api/me/password` | 改当前登录用户自己的密码（成员与管理员均可用），改完踢掉自己的其他网页会话与原生设备，保留当前设备 |
+| `GET·PUT /api/me` `{"name":"客厅 iPad"}` | 这台设备的名字（1 到 20 个字，仅设备自己或管理员可改） |
+| `GET /api/me/devices` · `DELETE /api/me/devices/{kind}/{devId}` | 查看或踢下线自己名下的网页会话与原生设备（`kind` 为 `web` 或 `client`） |
+| `GET·POST /api/users` · `PATCH·DELETE /api/users/{id}` | 仅管理员：家庭成员列表（含设备数、可管歌单、可管闹钟音箱）、添加成员、改用户名/显示名、停用启用、删除成员。用户名不区分大小写，重复返回 `409 duplicate_username`，`admin` 只留给管理员 |
+| `PUT /api/users/{id}/password` | 仅管理员：重置成员密码并立即踢掉其全部网页会话和原生设备 |
+| `GET /api/users/{id}/devices` · `DELETE /api/users/{id}/devices/{kind}/{devId}` | 仅管理员：查看或踢掉指定成员名下的设备 |
+| `GET·PUT /api/users/{id}/alarm-devices` | 仅管理员：读取或设置某成员可管理闹钟的音箱 ID 列表（`{"device_ids":[...]}`） |
+| `PUT /api/lists/{id}/managers` | 仅管理员：指定某张歌单的管理者（`{"user_ids":[...]}`；空数组表示所有人可删改） |
 | `GET /api/status` | 运行状态 |
 | `GET·PUT /api/public-url` · `POST /api/public-url/check` `{"url":""}` | 音箱取歌地址：现在的值和来自哪里（`page` 页面填的、`config` 部署时给的）；保存，`{"empty":true}` 回到部署时的值；“试一下”，按音箱的路径回连一次 |
 | `GET·PUT /api/home` · `POST /api/home/token` | Home Assistant 接口的开关 `{"enabled": true}`；换新令牌，只返回这一次 |

@@ -30,6 +30,7 @@ type Alarm struct {
 	LastRunAt     string `json:"last_run_at,omitempty"`
 	LastStatus    string `json:"last_status,omitempty"` // "" | ok | skipped | failed | stopped
 	LastError     string `json:"last_error,omitempty"`
+	CreatedBy     int64  `json:"created_by,omitempty"`
 	CreatedAt     string `json:"created_at,omitempty"`
 	UpdatedAt     string `json:"updated_at,omitempty"`
 }
@@ -37,7 +38,7 @@ type Alarm struct {
 const alarmCols = `id, name, enabled, device_id, hour, minute, repeat_kind, weekdays_mask,
 	source_kind, source_ref, source_label, shuffle, end_mode, end_value,
 	volume, restore_volume, conflict_mode, fallback_tone,
-	last_run_at, last_status, last_error, created_at, updated_at`
+	last_run_at, last_status, last_error, created_by, created_at, updated_at`
 
 func scanAlarm(r scanner) (Alarm, error) {
 	var a Alarm
@@ -46,7 +47,7 @@ func scanAlarm(r scanner) (Alarm, error) {
 		&a.ID, &a.Name, &en, &a.DeviceID, &a.Hour, &a.Minute, &a.RepeatKind, &a.WeekdaysMask,
 		&a.SourceKind, &a.SourceRef, &a.SourceLabel, &sh, &a.EndMode, &a.EndValue,
 		&a.Volume, &rv, &a.ConflictMode, &fb,
-		&a.LastRunAt, &a.LastStatus, &a.LastError, &a.CreatedAt, &a.UpdatedAt,
+		&a.LastRunAt, &a.LastStatus, &a.LastError, &a.CreatedBy, &a.CreatedAt, &a.UpdatedAt,
 	)
 	a.Enabled = en == 1
 	a.Shuffle = sh == 1
@@ -92,16 +93,20 @@ func (s *Store) Alarm(ctx context.Context, id int64) (Alarm, error) {
 // CreateAlarm 创建一条音乐闹钟。
 func (s *Store) CreateAlarm(ctx context.Context, a Alarm, now time.Time) (Alarm, error) {
 	at := ts(now)
+	createdBy := a.CreatedBy
+	if createdBy <= 0 {
+		createdBy = 1
+	}
 	res, err := s.db.ExecContext(ctx, `INSERT INTO alarms(
 		name, enabled, device_id, hour, minute, repeat_kind, weekdays_mask,
 		source_kind, source_ref, source_label, shuffle, end_mode, end_value,
 		volume, restore_volume, conflict_mode, fallback_tone,
-		last_run_at, last_status, last_error, created_at, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '', ?, ?)`,
+		last_run_at, last_status, last_error, created_by, created_at, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '', ?, ?, ?)`,
 		a.Name, boolInt(a.Enabled), a.DeviceID, a.Hour, a.Minute, a.RepeatKind, a.WeekdaysMask,
 		a.SourceKind, a.SourceRef, a.SourceLabel, boolInt(a.Shuffle), a.EndMode, a.EndValue,
 		a.Volume, boolInt(a.RestoreVolume), a.ConflictMode, boolInt(a.FallbackTone),
-		at, at,
+		createdBy, at, at,
 	)
 	if err != nil {
 		return Alarm{}, err

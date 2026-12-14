@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -137,7 +136,7 @@ internal fun TvFollowPicker(nas: NasConnection, onPick: (FollowTarget) -> Unit, 
                     else -> {
                         if (error.isNotBlank()) Text("$error，显示的是刚才的状态", color = Accent, fontSize = 14.sp)
                         LazyColumn(Modifier.heightIn(max = 340.dp), contentPadding = PaddingValues(2.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            itemsIndexed(loaded, key = { _, d -> d.kind + ":" + d.id }) { i, d ->
+                            keyedItemsIndexed(loaded, key = { _, d -> d.kind + ":" + d.id }) { i, d ->
                                 FollowRow(d, if (i == 0) Modifier.focusRequester(first) else Modifier) { onPick(FollowTarget(d.id, d.name, d.kind)) }
                             }
                         }

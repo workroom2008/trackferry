@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -87,7 +86,7 @@ internal fun TvPlaylistPicker(nas: NasConnection, song: PlaylistSong, onResult: 
             null -> if (error.isBlank()) Text("正在读取歌单…", color = Muted) else TvButton("重试") { retry++ }
             emptyList<Collection>() -> Text("还没有能加的歌单", color = Muted)
             else -> LazyColumn(contentPadding = PaddingValues(4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(loaded, key = { it.id }) { item ->
+                keyedItems(loaded, key = { it.id }) { item ->
                     FerryTile(Modifier.fillMaxWidth().then(if (item == loaded.first()) Modifier.focusRequester(first) else Modifier),
                         enabled = !saving, onClick = { put(item) }) {
                         Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {

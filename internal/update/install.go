@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -24,12 +25,15 @@ import (
 // binary hands over to the installed one, as long as that is newer, carries a valid signature
 // and has been able to run.
 
+//go:embed release-public-key.txt
+var releasePublicKey string
+
 // Variables, so that a test build can point elsewhere.
 var (
 	githubAPI  = "https://api.github.com"
 	githubSite = "https://github.com"
 	// publicKey verifies releases. The private half never leaves the maintainer's machine.
-	publicKey = "bP7NiKgkGYPrGf03hYHGEhM/nW1ZiXyfx6ewvLVXkLw="
+	publicKey = strings.TrimSpace(releasePublicKey)
 )
 
 const (
@@ -78,6 +82,14 @@ func fileSum(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func VerifyFile(version, platform, path, signature string) error {
+	sum, err := fileSum(path)
+	if err != nil {
+		return err
+	}
+	return verify(version, platform, sum, signature)
 }
 
 // Record is <data>/update/installed.json.

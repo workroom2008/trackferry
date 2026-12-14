@@ -33,6 +33,7 @@ step "核对 $tag"
 [ -z "$(git status --porcelain)" ] || { echo "工作区有未提交的改动" >&2; exit 1; }
 [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || { echo "请在 main 上发版" >&2; exit 1; }
 scripts/check-release.sh "$tag"
+python3 scripts/check-native.py
 go run ./scripts/sign check
 for f in compose.yaml compose.bridge.yaml; do docker compose -f "$f" config -q; done
 if git rev-parse -q --verify "refs/tags/$tag" >/dev/null && [ "$(git rev-parse "$tag^{commit}")" != "$(git rev-parse HEAD)" ]; then
@@ -43,12 +44,22 @@ commit="$(git rev-parse HEAD)"
 built=dist/.built # the commit everything in dist was tested and built from
 done_before() {
   [ "${1:-}" != --rebuild ] && [ "$(cat "$built" 2>/dev/null)" = "$commit" ] || return 1
+  [ -f dist/.native-checksums ] && shasum -a 256 -c dist/.native-checksums >/dev/null || return 1
   local f
   for f in dist/amd64/trackferry dist/arm64/trackferry dist/arm/trackferry dist/ca-certificates.crt \
-    "dist/trackferry-app-$v-arm64.apk" "dist/trackferry-tv-$v-android-armeabi-v7a.apk" \
+    "dist/trackferry-android-$v.apk" "dist/trackferry-windows-$v-x64-setup.exe" "dist/trackferry-tv-$v-android-armeabi-v7a.apk" \
     "dist/trackferry-tv-$v-android-arm64-v8a.apk" "dist/trackferry-$v-fnos-x86.fpk" "dist/trackferry-$v-fnos-arm.fpk"; do
     [ -s "$f" ] || return 1
   done
+}
+# bx builds the plain image; with DOCKERFILE=build/Dockerfile.ffmpeg, the one carrying ffmpeg.
+bx() {
+  rm -rf dist/run && mkdir -p dist/run # the empty run directory the image starts with
+  docker buildx build --platform linux/amd64,linux/arm64,linux/arm/v7 -f "${DOCKERFILE:-build/Dockerfile.release}" --provenance=false \
+    --label org.opencontainers.image.source="https://github.com/$repo" \
+    --label org.opencontainers.image.version="$v" \
+    --label org.opencontainers.image.revision="$commit" \
+    --label org.opencontainers.image.licenses=MIT "$@" .
 }
 skip=0
 if done_before "${1:-}"; then
@@ -63,6 +74,10 @@ rm -f "$built"
 [ -z "$(gofmt -l cmd internal)" ] || { echo "有文件没有 gofmt" >&2; exit 1; }
 go vet ./...
 go test -race ./...
+bash scripts/check-native.sh
+python3 design/parity/check_generated.py
+python3 design/parity/check_list_rules.py
+node design/parity/literals.mjs
 
 step 构建
 mkdir -p build/run dist
@@ -73,15 +88,6 @@ for arch in amd64 arm64 arm; do
     -ldflags "-s -w -X main.version=$v -X main.commit=${commit:0:7} -X main.repo=$repo" \
     -o dist/$arch/trackferry ./cmd/trackferry
 done
-# bx builds the plain image; with DOCKERFILE=build/Dockerfile.ffmpeg, the one carrying ffmpeg.
-bx() {
-  rm -rf dist/run && mkdir -p dist/run # the empty run directory the image starts with
-  docker buildx build --platform linux/amd64,linux/arm64,linux/arm/v7 -f "${DOCKERFILE:-build/Dockerfile.release}" --provenance=false \
-    --label org.opencontainers.image.source="https://github.com/$repo" \
-    --label org.opencontainers.image.version="$v" \
-    --label org.opencontainers.image.revision="$commit" \
-    --label org.opencontainers.image.licenses=MIT "$@" .
-}
 # The television apps, one per ABI, signed with the key in .private (never in Git).
 tv() {
   [ -f .private/trackferry-tv.properties ] || { echo "缺少 .private/trackferry-tv.properties，电视应用无法签名" >&2; exit 1; }
@@ -96,17 +102,18 @@ tv() {
     cp "$f" "dist/trackferry-tv-$v-android-$abi.apk"
   done
 }
-# The phone app, one ABI (arm64 covers essentially every phone in use), signed with its own key.
 app() {
+  local sdk signer f
   [ -f .private/trackferry-app.properties ] || { echo "缺少 .private/trackferry-app.properties，安卓应用无法签名" >&2; exit 1; }
-  [ -f android-app/local.properties ] || [ -n "${ANDROID_HOME:-}" ] || { echo "找不到 Android SDK：设置 ANDROID_HOME 或 android-app/local.properties" >&2; exit 1; }
-  (cd android-app && ./gradlew --no-daemon -q clean assembleRelease)
-  sdk="${ANDROID_HOME:-$(sed -n 's/^sdk.dir=//p' android-app/local.properties)}"
+  [ -f android-native/local.properties ] || [ -n "${ANDROID_HOME:-}" ] || { echo "找不到 Android SDK：设置 ANDROID_HOME 或 android-native/local.properties" >&2; exit 1; }
+  sdk="${ANDROID_HOME:-$(sed -n 's/^sdk.dir=//p' android-native/local.properties)}"
+  (cd android-native && ANDROID_HOME="$sdk" ./gradlew --no-daemon -q testDebugUnitTest assembleRelease)
   signer="$(ls -d "$sdk"/build-tools/*/ | sort -V | tail -1)apksigner"
-  f="android-app/app/build/outputs/apk/release/app-release.apk"
+  f="android-native/app/build/outputs/apk/release/app-release.apk"
+  python3 scripts/check-native.py --apk "$f"
   "$signer" verify "$f" >/dev/null || { echo "$f 没有签名" >&2; exit 1; }
-  "$signer" verify --print-certs "$f" | grep -q "CN=TrackFerry" || { echo "$f 不是用应用密钥签的" >&2; exit 1; }
-  cp "$f" "dist/trackferry-app-$v-arm64.apk"
+  "$signer" verify --print-certs "$f" | grep -Eq 'CN=TrackFerry($|,)' || { echo "$f 不是用应用密钥签的" >&2; exit 1; }
+  cp "$f" "dist/trackferry-android-$v.apk"
 }
 
 # The fnOS packages, one per architecture. Signed when this machine has the fnOS developer
@@ -128,10 +135,23 @@ step 电视应用
 tv
 step 安卓应用
 app
+step Windows 安装包
+bash scripts/build-windows-client.sh
 step 飞牛应用包
 fpk
+shasum -a 256 "dist/trackferry-android-$v.apk" "dist/trackferry-windows-$v-x64-setup.exe" \
+  "dist/trackferry-tv-$v-android-arm64-v8a.apk" "dist/trackferry-tv-$v-android-armeabi-v7a.apk" > dist/.native-checksums
 printf '%s\n' "$commit" > "$built"
 fi
+native_android="dist/trackferry-android-$v.apk"
+native_windows="dist/trackferry-windows-$v-x64-setup.exe"
+go run ./scripts/sign "$v" android-app/universal "$native_android" > "$native_android.sig"
+go run ./scripts/sign "$v" windows/x64 "$native_windows" > "$native_windows.sig"
+for abi in armeabi-v7a arm64-v8a; do
+  f="dist/trackferry-tv-$v-android-$abi.apk"
+  go run ./scripts/sign "$v" "android/$abi" "$f" > "$f.sig"
+done
+scripts/check-release.sh --assets
 if [ "${1:-}" = --build ]; then bx -t "$image:$v"; DOCKERFILE=build/Dockerfile.ffmpeg bx -t "$image:$v-ffmpeg"; exit; fi
 
 step 镜像
@@ -179,14 +199,9 @@ for a in x86 arm; do
   go run ./scripts/sign "$v" "fnos/$a" "$f" > "$f.sig"
   assets+=("$f" "$f.sig")
 done
-# The phone app: a plain download, nothing fetches it automatically.
-f="dist/trackferry-app-$v-arm64.apk"
-go run ./scripts/sign "$v" "android/arm64" "$f" > "$f.sig"
-assets+=("$f" "$f.sig")
-# The television apps: the server fetches these and checks the signature (internal/update/tv.go).
+assets+=("$native_android" "$native_android.sig" "$native_windows" "$native_windows.sig")
 for abi in armeabi-v7a arm64-v8a; do
   f="dist/trackferry-tv-$v-android-$abi.apk"
-  go run ./scripts/sign "$v" "android/$abi" "$f" > "$f.sig"
   assets+=("$f" "$f.sig")
 done
 if have="$(gh release view "$tag" -R "$repo" --json assets --jq '.assets[].name' 2>/dev/null)"; then

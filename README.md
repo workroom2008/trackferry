@@ -12,6 +12,9 @@
 <img src="https://img.shields.io/badge/amd64_%7C_arm64_%7C_armv7-142c38?style=flat-square&logo=linux&logoColor=white" alt="amd64、arm64 与 armv7">
 <img src="https://img.shields.io/badge/Go-142c38?style=flat-square&logo=go" alt="Go">
 <img src="https://img.shields.io/badge/React-142c38?style=flat-square&logo=react" alt="React">
+<img src="https://img.shields.io/badge/Rust-142c38?style=flat-square&logo=rust" alt="Rust">
+<img src="https://img.shields.io/badge/Kotlin_%C2%B7_Compose-142c38?style=flat-square&logo=kotlin&logoColor=b7e4c7" alt="Kotlin 与 Jetpack Compose">
+<img src="https://img.shields.io/badge/WinUI_3_%C2%B7_.NET_8-142c38?style=flat-square&logo=dotnet&logoColor=8fd3d6" alt="WinUI 3 与 .NET 8">
 <img src="https://img.shields.io/badge/Android_TV-142c38?style=flat-square&logo=android&logoColor=b7e4c7" alt="Android TV">
 <img src="https://img.shields.io/badge/SQLite-142c38?style=flat-square&logo=sqlite&logoColor=8fd3d6" alt="SQLite">
 
@@ -35,6 +38,9 @@
 > **关于本仓库**：这是 [madrays/trackferry](https://github.com/madrays/trackferry)（上游）的衍生版，只做两件事——**合并上游更新**、**追加洛雪音源**（LX Music 在线音源），其余全部功能都来自上游。
 > 功能建议请到[上游仓库提 issue](https://github.com/madrays/trackferry/issues)；只有洛雪音源相关的问题，才在[本仓 issues](https://github.com/workroom2008/trackferry/issues)提。
 
+> [!WARNING]
+> **本版本是 Beta。** 安卓和 Windows 原生客户端、家庭多用户第一次发布，可能不稳定，还需要多轮验证和迭代。升级服务端前请先备份 `data` 目录；原生客户端暂不建议作为家里唯一的播放方式。碰到问题欢迎在 [Issues](https://github.com/madrays/trackferry/issues) 反馈。
+
 TrackFerry 住在你的 NAS 里。对小爱说一声，或者在手机上选一首，就能把歌送到小爱音箱、Android TV、DLNA 功放或 Chromecast。手机和电脑也能直接放，家里没有小爱照样用。
 
 歌先从自己的地盘找：飞牛音乐、Navidrome、Jellyfin、Emby，或者一个普通的音乐文件夹，接一家就能用。已经有多家曲库，也可以一起接，同一录音合并显示，按「来源顺序」优先播放。想补歌，再按需添加 Subsonic 服务器和酷我、酷狗、咪咕、网易云等在线音源。启用的来源都找不到时，才把话筒还给小爱。
@@ -47,13 +53,14 @@ TrackFerry 住在你的 NAS 里。对小爱说一声，或者在手机上选一�
 
 ## 整体结构
 
-<img src="docs/images/topology.svg" alt="整体结构：四种发号施令的方式，四处歌源（曲库服务器、音乐文件夹、榜单与歌单、在线找歌），五类出声设备，都经过 NAS 上的 TrackFerry" width="100%">
+<img src="docs/images/topology.svg" alt="整体结构：网页、安卓和 Windows 原生端等四种发号施令的方式，四处歌源（曲库服务器、音乐文件夹、榜单与歌单、在线找歌），五类出声设备，都经过 NAS 上的 TrackFerry" width="100%">
 
-三端分工：
+几端分工：
 
-- **服务端**：NAS 上一个 Docker 容器，是大脑。听小爱的对话、找歌、推流、记账，网页关了它照样干活。
-- **网页**：手机、平板、电脑打开就能用，装到主屏就是一个应用。遥控所有喇叭，也能自己出声。
-- **电视端**：Android TV 应用。大屏点歌、看歌词，自己就是一只喇叭，也能被手机遥控、和手机互相接力。
+- **服务端**（Go + SQLite）：NAS 上一个 Docker 容器，是大脑。听小爱的对话、找歌、推流、记账，网页关了它照样干活。
+- **网页**（React + TypeScript，嵌在服务端里）：手机、平板、电脑打开就能用，装到主屏就是一个应用。遥控所有喇叭，也能自己出声。
+- **原生客户端（Beta）**：[安卓](android-native/README.md)（Kotlin + Jetpack Compose + Media3）和 [Windows](windows-native/README.md)（WinUI 3 + .NET 8），共用一份 Rust 核心 [native-core](native-core/README.md)。锁屏和通知栏能控制，后台不掉线。
+- **电视端**（Kotlin + Compose for TV + Media3）：Android TV 应用。大屏点歌、看歌词，自己就是一只喇叭，也能被手机遥控、和手机互相接力。
 
 ## 一句话，三秒钟
 
@@ -100,6 +107,11 @@ TrackFerry 住在你的 NAS 里。对小爱说一声，或者在手机上选一�
 <td valign="top"><h3>🤖 AI 问答（实验性）</h3>对小爱说口令进入，接上自己的大模型问问题，回答用选好的声音播报。哼不出歌名？说一句歌词或描述一下，它帮你猜是哪首。</td>
 <td valign="top"><h3>⬆️ 一键更新</h3>设置页点一下就升级。更新包验签，新版本起不来自动退回旧版本。</td>
 </tr>
+<tr>
+<td valign="top"><h3>📱 原生客户端（Beta）</h3>安卓和 Windows 纯原生 App：锁屏和通知栏控制、后台不掉线、局域网自动找到服务端，App 里一键更新自己和服务端。</td>
+<td valign="top"><h3>👨‍👩‍👧 家庭成员（Beta）</h3>每人一个账号。收藏和歌单全家共用，歌单可以指定专人管，闹钟按人和音箱授权；系统设置只有管理员能动。</td>
+<td valign="top"><h3>⏰ 音乐闹钟</h3>到点用收藏、歌单、榜单或单曲叫醒，按法定工作日和调休响；响铃时说「停止播放」就停。</td>
+</tr>
 </table>
 
 ## 几个常用例子
@@ -134,7 +146,7 @@ TrackFerry 住在你的 NAS 里。对小爱说一声，或者在手机上选一�
 - **电视和投放**：配对电视，开关 DLNA 和 Chromecast；也能用浏览器自带的 AirPlay 或 Cast 把这台手机的声音送出去
 - **整页跟着封面变色**，底栏是会折射的液态玻璃。好看不算功能，但确实好看
 
-Android 手机也可以安装 [TrackFerry APK](android-app/README.md)。它连接同一台服务器，支持锁屏、通知栏和耳机控制。
+安卓手机和 Windows 电脑也可以装原生客户端（Beta，见[安装与更新](docs/usage.md#安装与更新原生客户端)）。它连接同一台服务器，支持锁屏、通知栏和耳机控制。
 
 ### 🖥️ 电脑：同一套，更宽
 
@@ -148,7 +160,7 @@ Android 手机也可以安装 [TrackFerry APK](android-app/README.md)。它连�
 | :---: | :---: |
 | ![电视首页](docs/images/tv-home.webp) | ![电视正在播放](docs/images/tv-player.webp) |
 
-网页「设置 → 关于」里按服务器自己的版本给了三个链接：安卓手机、电视盒子、飞牛应用包。
+网页「设置 → 下载客户端」里按服务器自己的版本给出安卓、Windows（这两个是 Beta）、电视盒子和飞牛应用包。
 也可以去 [Releases](https://github.com/madrays/trackferry/releases) 找同名文件——64 位盒子用
 `trackferry-tv-<版本>-android-arm64-v8a.apk`，32 位用 `...-armeabi-v7a.apk`（拿不准就用 32 位的，
 64 位盒子也能装），之后可以在设置页一键更新。说明见 [docs/android-tv.md](docs/android-tv.md)。
@@ -229,10 +241,10 @@ docker exec trackferry /trackferry setup-code
 
 iPhone 用 Safari 打开，分享 → 添加到主屏幕。
 
-安卓还有另一个选择：装 [android-app](android-app/README.md) 那个 APK——独立的应用、没有地址栏，
-后台播放靠前台服务保活，比浏览器更稳。两种方式的取舍见[装到手机或电脑桌面](docs/usage.md#装到手机或电脑桌面)。
+安卓和 Windows 也可以装原生客户端（Beta）：在网页「设置 → 下载客户端」下载，锁屏能控制、后台不掉线，App 里一键更新。
+两种方式的取舍见[装到手机或电脑桌面](docs/usage.md#装到手机或电脑桌面)。
 
-家里每个人用同一个管理密码登录。每台设备会自动起个名字，在「设置 → 设备与安全 → 这台设备」里改成“客厅 iPad”这样好认的，往音箱送歌时会写上是谁点的。见[家里多人一起用](docs/usage.md#家里多人一起用)。
+只有管理员一个账号时，全家用同一个管理密码登录；想各用各的，在「设置 → 设备与安全 → 家庭成员」给家人开账号（Beta），见[家庭成员与权限](docs/usage.md#家庭成员与权限)。每台设备会自动起个名字，在「设置 → 设备与安全 → 这台设备」里改成“客厅 iPad”这样好认的，往音箱送歌时会写上是谁点的。见[家里多人一起用](docs/usage.md#家里多人一起用)。
 
 **7. 电视和投放（可选）**
 
@@ -243,7 +255,7 @@ iPhone 用 Safari 打开，分享 → 添加到主屏幕。
 > 接管前，先让 xiaomusic 等程序退出对这台音箱的控制。一只喇叭只能有一个神。
 
 > [!TIP]
-> 管理页打不开或音箱不出声，多半是防火墙没放行 TCP 18561。用电视端还要放行 18562/TCP 和 5353/UDP，投放到 DLNA 还要放行 1900/UDP。见[部署教程](docs/deployment.md#第四步放行端口)。
+> 管理页打不开或音箱不出声，先检查 TCP 18561。电视可用 HTTPS 反代这个端口，局域网直连用 TCP 18562。UDP 5353 用于自动发现，不能组播时仍可手动连接。DLNA 搜索使用 UDP 1900。见[部署教程](docs/deployment.md#第四步放行端口)。
 
 <details>
 <summary><b>更新</b></summary>
@@ -296,7 +308,7 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 | 🗣️ [使用说明](docs/usage.md) | 🔌 [接口](docs/api.md) |
 | 📱 [装到手机](docs/usage.md#装到手机或电脑桌面) | 🎧 [音箱的三种模式](docs/usage.md#音箱的三种模式) |
 | 📺 [电视端](docs/android-tv.md) | 🔁 [连续播放](docs/usage.md#连续播放) |
-| 📲 [安卓应用](android-app/README.md) | 🐟 [飞牛应用包](fnos-app/README.md) |
+| 📲 [原生客户端（Beta）](docs/usage.md#安装与更新原生客户端) | 🐟 [飞牛应用包](fnos-app/README.md) |
 | 🏠 [接入 Home Assistant](docs/homeassistant.md) | 🤝 [参与贡献](CONTRIBUTING.md) |
 | ⚙️ [配置](docs/configuration.md) | 📝 [更新记录](CHANGELOG.md) |
 | 🩺 [问题排查](docs/troubleshooting.md) | 💛 [致谢](docs/credits.md) |
@@ -307,9 +319,9 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 
 ## 参与
 
-<img src="https://tfapi.iuio.de/add55890/card.svg" alt="下一程 · 原生客户端：赞赏攒到 ¥500 开工安卓 + Windows 原生端，攒到 ¥1000 开工 iOS + Mac 原生端；底下一栏是已经上船的同路人" width="100%">
+<img src="https://tfapi.iuio.de/add55890/card.svg" alt="下一程 · 原生客户端：第一档 ¥500 已攒满，安卓 + Windows 原生端正在公测；下一档 iOS + Mac 原生端从 ¥1000 改成了 ¥3000；底下一栏是已经上船的同路人" width="100%">
 
-功能基本齐了，下一步是原生客户端：现在的安卓是网页套壳，iOS 靠 PWA，都差一口气。按赞赏开工——攒到 ¥500 开安卓 + Windows，攒到 ¥1000 开 iOS + Mac。进度是实时的，收到赞赏那一刻就变，设置页“关于”里看到的是同一份数字。
+第一档 ¥500 攒满了，谢谢每一位同路人：安卓和 Windows 原生端已经做出来，正在公测。下一档是 iOS + Mac，原定 ~~¥1000~~，现在是 **¥3000**——¥1000 是做安卓前拍脑袋定的，真做起来才知道：苹果年费、测试真机、四端一起维护，咖啡和头发都在超支。只好厚着脸皮改一改，见谅。已经攒下的每一分都算数。进度是实时的，收到赞赏那一刻就变，设置页“关于”里看到的是同一份数字。
 
 问题和建议请提 [Issue](https://github.com/madrays/trackferry/issues)，改代码前看一下[贡献说明](CONTRIBUTING.md)。
 
@@ -387,7 +399,7 @@ TrackFerry 不合用的话，这两个也值得看看：
 | --- | --- | --- | --- |
 | 主要管 | 家里的喇叭谁来放 | 一整套音乐服务器 | 一只音箱大家一起点 |
 | 歌从哪来 | 接现成的飞牛、Navidrome、Jellyfin、Emby、文件夹，没有再去网上找 | 自己管本地曲库，插件扩展 | 在线搜，播过的存到本地 |
-| 在哪用 | 网页 + Android TV | 全平台原生客户端 + Kodi | 网页，扫码就进 |
+| 在哪用 | 网页 + Android TV，安卓 / Windows 原生端（Beta） | 全平台原生客户端 + Kodi | 网页，扫码就进 |
 | 适合 | 想让小爱、电视、功放乖乖听话 | 想要功能多、客户端全 | 办公室，或一家人抢一只音箱 |
 
 ## 版权与使用说明

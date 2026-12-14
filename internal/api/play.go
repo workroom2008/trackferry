@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"trackferry/internal/library"
+	"trackferry/internal/listrules"
 	"trackferry/internal/lists"
 	"trackferry/internal/observe"
 	"trackferry/internal/online"
@@ -23,6 +24,9 @@ import (
 
 // target is the speaker of a request that plays something on it.
 func (s *Server) target(w http.ResponseWriter, r *http.Request) (store.Device, bool) {
+	if !s.requireHomeControl(w, r) {
+		return store.Device{}, false
+	}
 	if !s.Xiaomi.Status().Linked {
 		writeError(w, http.StatusConflict, "not_linked", "还没有关联小米账号")
 		return store.Device{}, false
@@ -150,6 +154,9 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadGateway, "no_audio", "这首放不了："+err.Error())
 			return
 		}
+		if !s.requireHomeControl(w, r) {
+			return
+		}
 		s.answerRun(w, r, d)(s.Dispatcher.Push(r.Context(), d, routing.FromOnline(found)))
 		return
 	}
@@ -173,6 +180,9 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Position < 0 || req.Position > (7*24*time.Hour).Milliseconds() || req.Position != 0 && (at < 0 || key == "") {
 		writeError(w, http.StatusBadRequest, "bad_position", "播放进度无效")
+		return
+	}
+	if !s.requireHomeControl(w, r) {
 		return
 	}
 	run, err := s.Dispatcher.PlayCollection(r.Context(), d, list, itemsOf(songs), at, time.Duration(req.Position)*time.Millisecond, scope)
@@ -239,13 +249,6 @@ func (s *Server) playSongs(w http.ResponseWriter, r *http.Request, d store.Devic
 	answer(run, nil)
 }
 
-// afterRandom is how many songs of the library at random follow songs that were not picked as a
-// whole: a single one or the few that happened to be shown. The same on every output.
-const afterRandom = 500
-
-// fullList is how many random songs the browser and the television draw at a time to go on with.
-const fullList = 100
-
 // following draws what follows songs that were not picked as a whole, as the settings say.
 func (s *Server) following(n int) []int64 {
 	return takeover.Following(context.Background(), s.Store, s.Library, n)
@@ -254,7 +257,7 @@ func (s *Server) following(n int) []int64 {
 // withRandom has random songs follow one, as the settings say.
 func (s *Server) withRandom(first int64) []int64 {
 	ids := []int64{first}
-	for _, id := range s.following(afterRandom) {
+	for _, id := range s.following(listrules.Follow) {
 		if id != first {
 			ids = append(ids, id)
 		}
@@ -269,6 +272,8 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request, source, id, nam
 
 func (s *Server) collectTracks(w http.ResponseWriter, r *http.Request, source, id, name string, picks []int64, order string, deduplicate bool) (list string, ids []int64, ok bool) {
 	switch source {
+	case "library_random":
+		list, ids = "曲库随机播放", s.Library.RandomIDs(listrules.Follow)
 	case "favorites":
 		list = "我的收藏"
 		if s.Lists == nil {

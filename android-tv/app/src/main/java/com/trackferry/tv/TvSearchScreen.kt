@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -284,7 +282,7 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
                     }
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
-                            items(shown, key = { "o/${it.list}" }) { OnlineShelfCard(nas, it, short) { open(it.collection) } }
+                            keyedItems(shown, key = { "o/${it.list}" }) { OnlineShelfCard(nas, it, short) { open(it.collection) } }
                             if (shelves.more) item(key = "o/${shelves.kind}/more") { MoreCard(short, shelves.busy) { more(shelves) } }
                         }
                     }
@@ -293,7 +291,7 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
                     item(span = { GridItemSpan(maxLineSpan) }) { SearchHeading("歌手") }
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
-                            items(artists, key = { "a/${it.name}" }) { SearchCollection(nas, it, round = true, short = short) { open(it) } }
+                            keyedItems(artists, key = { "a/${it.name}" }) { SearchCollection(nas, it, round = true, short = short) { open(it) } }
                         }
                     }
                 }
@@ -301,7 +299,7 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
                     item(span = { GridItemSpan(maxLineSpan) }) { SearchHeading("专辑") }
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
-                            items(albums, key = { "b/${it.id}" }) { SearchCollection(nas, it, round = false, short = short) { open(it) } }
+                            keyedItems(albums, key = { "b/${it.id}" }) { SearchCollection(nas, it, round = false, short = short) { open(it) } }
                         }
                     }
                 }
@@ -310,7 +308,7 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
                     val unavailable = result.unavailable
                     SearchHeading("歌曲  $count", if (unavailable.isNotEmpty()) "${unavailable.joinToString("、", transform = { tvSourceName(it) })}这次没有回应" else "")
                 }
-                itemsIndexed(results, key = { index, track -> "${track.online}/${track.id}/$index" }) { index, track ->
+                keyedItemsIndexed(results, key = { index, track -> "${track.online}/${track.id}/$index" }) { index, track ->
                     val canGet = track.id <= 0 && acquire?.let { it.on && it.ready } == true
                     val task = if (track.id <= 0) taskOf(track) else null
                     val key = when {
@@ -345,7 +343,7 @@ private fun SearchLanding(recent: List<TvSearchRequest>, again: (TvSearchRequest
         if (recent.isNotEmpty()) {
             Text("最近搜过", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                items(recent, key = { "${it.source}/${it.text}" }) { entry ->
+                keyedItems(recent, key = { "${it.source}/${it.text}" }) { entry ->
                     StageNav("${entry.text.take(16)}${if (entry.source == TvSearchSource.Online) " · 在线" else ""}", TvGlyph.Search) { again(entry) }
                 }
             }
@@ -358,7 +356,7 @@ private fun SearchCollection(nas: NasConnection, item: Collection, round: Boolea
     val bitmap = rememberArtwork(nas, item.cover)
     var focused by remember { mutableStateOf(false) }
     val side = if (short) 84.dp else 112.dp
-    Surface(onClick = open, modifier = Modifier.width(side + 12.dp).onFocusChanged { focused = it.isFocused },
+    Surface(onClick = open, modifier = Modifier.tapToClick(onClick = open).width(side + 12.dp).onFocusChanged { focused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
         colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.White.copy(alpha = .08f)),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f, pressedScale = .99f)) {
@@ -431,7 +429,7 @@ private fun OnlineShelfCard(nas: NasConnection, shelf: OnlineShelf, short: Boole
     var focused by remember { mutableStateOf(false) }
     val side = if (short) 84.dp else 112.dp
     val artist = shelf.kind == "artist"
-    Surface(onClick = open, modifier = Modifier.width(side + 12.dp).onFocusChanged { focused = it.isFocused },
+    Surface(onClick = open, modifier = Modifier.tapToClick(onClick = open).width(side + 12.dp).onFocusChanged { focused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
         colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.White.copy(alpha = .08f)),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f, pressedScale = .99f)) {
@@ -453,7 +451,7 @@ private fun OnlineShelfCard(nas: NasConnection, shelf: OnlineShelf, short: Boole
 @Composable
 private fun MoreCard(short: Boolean, busy: Boolean, load: () -> Unit) {
     val side = if (short) 84.dp else 112.dp
-    Surface(onClick = load, modifier = Modifier.width(side + 12.dp),
+    Surface(onClick = load, modifier = Modifier.tapToClick(onClick = load).width(side + 12.dp),
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
         colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.White.copy(alpha = .08f)),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f, pressedScale = .99f)) {

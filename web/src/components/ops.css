@@ -45,7 +45,8 @@ dialog.sheet.ops-sheet .sheet-body { padding: 8px 24px 24px; }
   gap: 8px;
   align-items: center;
 }
-.ops-filter-row .choose { width: 100%; }
+.ops-filter-row .choose { width: 100%; min-width: 0; }
+.ops-filter-row .pick-btn > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ops-filter-row .pick-btn { width: 100%; justify-content: space-between; min-height: 40px; }
 .ops-filter-row input[type="search"] {
   width: 100%;

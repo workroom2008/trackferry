@@ -60,8 +60,8 @@
 <circle r="3.6" fill="#5fd3e0" filter="url(#glow)" opacity="0"><animateMotion dur="2.2s" begin="-1.10s" repeatCount="indefinite" rotate="auto"><mpath href="#i0"/></animateMotion><animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.12;.85;1" dur="2.2s" begin="-1.10s" repeatCount="indefinite"/></circle>
 <g><rect x="40" y="336" width="300" height="86" rx="16" fill="url(#card)" stroke="#5fd3e0" stroke-opacity=".28"/>
 <rect x="40" y="354" width="3" height="50" rx="1.5" fill="#5fd3e0"/>
-<text x="62" y="375.0" fill="#eef4f7" font-size="19" font-weight="700">手机 / 电脑网页</text>
-<text x="62" y="398.0" fill="#9fb3c2" font-size="13.5">装到主屏，就是遥控器</text>
+<text x="62" y="375.0" fill="#eef4f7" font-size="19" font-weight="700">手机 / 电脑</text>
+<text x="62" y="398.0" fill="#9fb3c2" font-size="13.5">网页，或安卓 / Windows 原生端</text>
 <rect x="272" y="348" width="56" height="22" rx="11" fill="#5fd3e0" fill-opacity=".14" stroke="#5fd3e0" stroke-opacity=".5"/>
 <text x="300.0" y="363.5" fill="#5fd3e0" font-size="12" font-weight="700" text-anchor="middle">第二端</text>
 </g>

@@ -41,15 +41,17 @@ Go 单进程：对话轮询、路由、接管、音频服务和管理接口都�
 | `internal/hooks` | 事件推送、消息模板、通用 Webhook 和群机器人 |
 | `internal/cast` | 投放到局域网的 DLNA 和 Chromecast 设备，按电视的方式由服务端驱动 |
 | `internal/tv` | 电视端的配对凭据、服务身份与遥控状态 |
+| `internal/listrules` | 播放列表各端共用的规则（页数、单曲跟多少首、「接下来」怎么排），由 `design/list-rules.json` 生成，不手改 |
 | `internal/aimode` | AI 问答（实验性）：进入口令后把问题交给用户自己的大模型，回答播报到音箱 |
 | `internal/home` | 给 Home Assistant 的音箱状态：只推送有意义的变化；没有连接时不查询 |
 | `internal/live` | 把正在发生的事实时告诉管理页，只报告不决定 |
-| `internal/api` | 管理 JSON 接口、SSE 事件、电视与本机播放接口、健康检查、管理员会话 |
+| `internal/api` | 管理 JSON 接口、SSE 事件、电视与本机播放接口、健康检查、管理员与家庭成员会话；原生客户端接口 `/api/client/v1/*`（设备令牌、增量曲库同步、按角色校验每条路由） |
 | `internal/auth` | 管理密码哈希、首次初始化码、登录限速 |
-| `internal/update` | 去 GitHub 看有没有新版本，下载、核对签名并切换；也给电视端提供同版本的应用 |
+| `internal/update` | 去 GitHub 看有没有新版本，下载、核对签名并切换；也给电视端、安卓和 Windows 原生端提供与服务端同版本、已验签的安装包 |
 | `internal/relay` | 备选的本机通道：把共享卷里的 Unix 套接字转到飞牛音乐 |
 | `internal/privs` | 容器只在启动瞬间是 root，把数据目录交给普通身份后切换过去 |
 | `internal/logx` | 中文日志与醒目的提示框 |
+| `internal/alarm` | 音乐闹钟：按法定工作日、休息日与调休排程，到点用收藏、歌单、榜单或单曲叫醒 |
 | `internal/config`、`internal/fscheck` | 配置与目录检查 |
 | `internal/webui` | 嵌入的管理页静态资产，客户端路由回退到 index.html |
 
@@ -111,6 +113,14 @@ Go 单进程：对话轮询、路由、接管、音频服务和管理接口都�
 
 - 原生 Android TV 端复用曲库、音频与歌词接口，用电视自己的媒体时钟播放。配对凭据、服务身份和遥控状态在 `internal/tv`。见 [Android TV](android-tv.md)。
 - `internal/cast` 搜索局域网里的 DLNA 和 Chromecast 设备；打开的设备按电视的方式由服务端驱动，掉线重连、换 IP 跟上。连播、遥控、换歌和电视走同一套。
+
+## 原生客户端（Beta）
+
+安卓（`android-native`，Kotlin + Jetpack Compose + Media3）和 Windows（`windows-native`，WinUI 3 + .NET 8）走同一套原生通道 `/api/client/v1/*`，契约见 [openapi-client-v1.yaml](openapi-client-v1.yaml)。两端共用 Rust 核心 `native-core/tf-core`：用密码换设备令牌、增量同步曲库到本机 SQLite、排播放队列、核对发布签名；Windows 另用 `tf-audio-desktop` 经 WASAPI 出声。界面颜色和尺寸从 `design/tokens.json` 生成，网页是设计基准，`design/parity` 负责比对。
+
+家庭多用户在服务端统一裁决：每条路由按角色（管理员、家庭成员、家庭共享设备）校验，成员访问管理接口返回 `403`；停用、删除成员或重置密码时，其网页会话和设备令牌立即作废。三端界面只按 `/api/client/v1/me` 下发的能力决定显示什么，不自己判断权限。
+
+播放体验在角色之上再有一层按凭据保存的模式。`switchable` 用户可在当前网页会话或原生设备上选择 `home_control` 或 `local_player`，`local_only` 用户始终处于 `local_player`。纯听主体仍可读曲库、歌词、封面、收藏和歌单，但家庭设备、投放、接力、家庭 SSE、观察和闹钟接口由服务端拒绝。`GET /api/devices` 与原生输出列表为兼容旧客户端返回空列表。模式写入不会停止已经在家庭设备上播放的音乐，客户端只停止自己的远端观察。
 
 ## 小米接入
 

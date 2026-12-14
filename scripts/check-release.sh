@@ -23,7 +23,16 @@ grep -q "^changelog=${v}：" fnos-app/manifest || fail "fnos-app/manifest 的 ch
 grep -Eq "^## \[${v//./\\.}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$" CHANGELOG.md || fail "CHANGELOG.md 缺少一行：## [$v] - YYYY-MM-DD"
 [ -n "$(scripts/release-notes.sh "$v" 2>/dev/null)" ] || fail "CHANGELOG.md 的 $v 没有内容"
 
-if [ $# -gt 0 ]; then
+if [ "${1:-}" = --assets ]; then
+  for abi in armeabi-v7a arm64-v8a; do
+    go run ./scripts/sign verify "$v" "android/$abi" "dist/trackferry-tv-$v-android-$abi.apk" ||
+      fail "电视安装包或签名有误：$abi"
+  done
+  go run ./scripts/sign verify "$v" android-app/universal "dist/trackferry-android-$v.apk" ||
+    fail "安卓原生安装包或签名有误"
+  go run ./scripts/sign verify "$v" windows/x64 "dist/trackferry-windows-$v-x64-setup.exe" ||
+    fail "Windows 安装包或签名有误"
+elif [ $# -gt 0 ]; then
   tag="$1"
   [ "$tag" = "v$v" ] || fail "标签 $tag 与 VERSION 不符，应为 v$v"
   [ -z "$(git status --porcelain)" ] || fail "工作区有未提交的改动"

@@ -76,7 +76,9 @@
 @media (max-width: 860px) {
   .settings .page-head { margin-bottom: 16px; } .settings .page-head h1 { font-size: 34px; font-weight: 600; }
   .st-cols { gap: 0; } .st-list { gap: 10px; }
-  .settings .st { scroll-margin-top: 80px; border-radius: 26px; background: rgb(var(--glass-rgb) / .48); -webkit-backdrop-filter: blur(14px) saturate(150%); backdrop-filter: blur(14px) saturate(150%); box-shadow: inset 0 0 0 .5px rgb(var(--rim-rgb) / .28), inset 0 1px 0 rgb(var(--rim-rgb) / .45), 0 8px 24px rgb(var(--shadow-rgb) / .12); overflow: clip; }
+  .settings .st { scroll-margin-top: 80px; border-radius: 26px; background: rgb(var(--glass-rgb) / .48); -webkit-backdrop-filter: blur(14px) saturate(150%); backdrop-filter: blur(14px) saturate(150%); box-shadow: inset 0 0 0 .5px rgb(var(--rim-rgb) / var(--st-rim, .12)), inset 0 1px 0 rgb(var(--rim-rgb) / var(--st-rim-top, .08)), 0 8px 24px rgb(var(--shadow-rgb) / .12); overflow: clip; }
+  /* 白色描边只在浅色玻璃上要这么亮；深色上会成一圈白边 */
+  :root[data-theme="light"] .settings .st { --st-rim: .28; --st-rim-top: .45; }
   .settings .st-head { position: relative; grid-template-columns: 42px minmax(0, 1fr) 14px; gap: 0 14px; min-height: 74px; padding: 14px 18px; } .st-icon { width: 42px; height: 42px; border-radius: 13px; }
   .st-head > div:not(.st-actions) { min-width: 0; } .st-head h2 { justify-content: space-between; flex-wrap: nowrap; gap: 10px; font-size: 17px; font-weight: 560; } .st-state { font-size: 14px; } .st-head p { font-size: 13.5px; line-height: 1.5; margin-top: 2px; }
   .st-toggle { padding: 0 18px; } .st-toggle:focus-visible { border-radius: 26px; }
@@ -444,3 +446,19 @@
   .device-row input { min-height: 48px; }
   .at-account.shell { padding-bottom: calc(var(--dock, 0px) + 70px + env(safe-area-inset-bottom)); }
 }
+
+/* ---- multi-user: my account & family members ---- */
+.st-sub { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+.st-sub-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px; }
+.kv-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.kv-list-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: 12px; background: rgb(var(--ink-rgb) / .045); }
+.kv-list-row > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.kv-list-row small { flex-basis: 100%; }
+.family-row { display: flex; flex-direction: column; gap: 8px; }
+.family-detail { display: flex; flex-direction: column; gap: 14px; padding: 12px 14px; border-radius: 14px; background: rgb(var(--ink-rgb) / .035); }
+.family-block { display: flex; flex-direction: column; gap: 6px; }
+.inline-row { display: flex; gap: 8px; align-items: center; }
+.inline-row input { flex: 1 1 auto; min-width: 0; }
+.check-grid { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 4px 0; }
+.check-item { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer; }
+.list-managers-badge { margin: 4px 0 0; font-size: 13px; }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -233,4 +234,33 @@ func TestAlarmCalendarRefreshEndpoint(t *testing.T) {
 	if !strings.Contains(list.Body.String(), `"calendar"`) {
 		t.Fatalf("闹钟列表应带日历状态：%s", list.Body.String())
 	}
+}
+
+// 日志流要经过完整的中间件，并且活得比服务器写超时久。
+func TestLogsStreamThroughMiddleware(t *testing.T) {
+	srv, h, _ := newOpsTestServer(t)
+	ts := httptest.NewUnstartedServer(h)
+	ts.Config.WriteTimeout = 200 * time.Millisecond
+	ts.Start()
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/logs/stream", nil)
+	req.Header.Set("Authorization", "Bearer test-admin-token")
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("logs stream = %d, want 200", resp.StatusCode)
+	}
+	time.AfterFunc(400*time.Millisecond, func() { srv.Log.Info("音源　流测试") })
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() {
+		if strings.HasPrefix(sc.Text(), "data: ") && strings.Contains(sc.Text(), "流测试") {
+			return
+		}
+	}
+	t.Fatalf("没有收到日志：%v", sc.Err())
 }

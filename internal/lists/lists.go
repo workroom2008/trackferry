@@ -111,16 +111,32 @@ type List struct {
 
 // Errors for people.
 var (
-	ErrNotLinked = errors.New("收藏和歌单存在曲库服务器上，可它现在没有连接；设置里把收藏和歌单改存本地就行")
-	ErrOnline    = errors.New("这首是在线歌，曲库服务器存不了；设置里把收藏和歌单改存本地就行")
-	ErrReadOnly  = errors.New("收藏和歌单现在存在曲库服务器上，歌单要到那边建、改、删")
-	ErrNoSong    = errors.New("不知道是哪首歌")
-	ErrGoneSong  = errors.New("找不到这首歌了，请重新搜索")
-	ErrNoList    = errors.New("没有这个歌单了")
-	ErrMirror    = errors.New("网易云的歌单只能看不能改")
-	ErrChart     = errors.New("榜单只能看不能改；想改就先存成歌单")
-	ErrQueued    = errors.New("正在转存到曲库，完成后自动加入歌单")
+	ErrNotLinked  = errors.New("收藏和歌单存在曲库服务器上，可它现在没有连接；设置里把收藏和歌单改存本地就行")
+	ErrOnline     = errors.New("这首是在线歌，曲库服务器存不了；设置里把收藏和歌单改存本地就行")
+	ErrReadOnly   = errors.New("收藏和歌单现在存在曲库服务器上，歌单要到那边建、改、删")
+	ErrNoSong     = errors.New("不知道是哪首歌")
+	ErrGoneSong   = errors.New("找不到这首歌了，请重新搜索")
+	ErrNoList     = errors.New("没有这个歌单了")
+	ErrMirror     = errors.New("网易云的歌单只能看不能改")
+	ErrChart      = errors.New("榜单只能看不能改；想改就先存成歌单")
+	ErrQueued     = errors.New("正在转存到曲库，完成后自动加入歌单")
+	ErrListLocked = errors.New("这个歌单有专人管理，要删歌请在 App 里删")
 )
+
+// ListLockedError 表示受管理者保护的歌单拒绝来自家庭设备（语音）的删歌请求。
+type ListLockedError struct {
+	Name string
+}
+
+func (e *ListLockedError) Error() string {
+	name := strings.TrimSpace(e.Name)
+	if name == "" {
+		return ErrListLocked.Error()
+	}
+	return name + "有专人管理，要删歌请在 App 里删"
+}
+
+func (e *ListLockedError) Unwrap() error { return ErrListLocked }
 
 // Acquirer 描述将在线曲目后台转存并在扫描后自动回写远端曲库收藏与歌单的能力。
 type Acquirer interface {
@@ -982,9 +998,12 @@ func (s *Service) Add(ctx context.Context, id string, songs []Song) (added int, 
 
 // Copied is what CopyFromServer brought over.
 type Copied struct {
-	Favorites int `json:"favorites"`
-	Lists     int `json:"lists"`
-	Songs     int `json:"songs"`
+	Favorites        int               `json:"favorites"`
+	Lists            int               `json:"lists"`
+	Songs            int               `json:"songs"`
+	IDMap            map[string]string `json:"id_map,omitempty"`
+	ManagersMigrated int               `json:"managers_migrated,omitempty"`
+	ManagersDropped  []string          `json:"managers_dropped,omitempty"`
 }
 
 // CopyFromServer copies the library server's favourites and playlists here. The server keeps them; a playlist
@@ -1051,6 +1070,7 @@ func (s *Service) copyFrom(ctx context.Context, r library.Server, c *Copied) err
 				id = l.ID
 			}
 		}
+		oldID := r.Kind() + "~" + p.GUID
 		if id == 0 {
 			name, err := cleanName(p.Name)
 			if err != nil {
@@ -1066,6 +1086,42 @@ func (s *Service) copyFrom(ctx context.Context, r library.Server, c *Copied) err
 			id = l.ID
 			have = append(have, l)
 			c.Lists++
+
+			// 搬迁歌单管理者。
+			newID := strconv.FormatInt(l.ID, 10)
+			if c.IDMap == nil {
+				c.IDMap = map[string]string{}
+			}
+			c.IDMap[oldID] = newID
+			migrated := false
+			for _, candidateOld := range []string{oldID, p.GUID} {
+				if candidateOld == "" || candidateOld == newID {
+					continue
+				}
+				if ms, merr := s.St.ListManagers(ctx, candidateOld); merr == nil && len(ms) > 0 {
+					if err := s.St.MoveListManagers(ctx, candidateOld, newID); err == nil {
+						migrated = true
+					}
+				}
+			}
+			if migrated {
+				c.ManagersMigrated++
+			}
+		} else {
+			// 同名合并到本地已有歌单：无法一一对照，丢掉旧远端歌单管理者并告知管理员
+			dropped := false
+			for _, candidateOld := range []string{oldID, p.GUID} {
+				if candidateOld == "" {
+					continue
+				}
+				if ms, merr := s.St.ListManagers(ctx, candidateOld); merr == nil && len(ms) > 0 {
+					_ = s.St.DeleteListManagers(ctx, candidateOld)
+					dropped = true
+				}
+			}
+			if dropped {
+				c.ManagersDropped = append(c.ManagersDropped, p.Name)
+			}
 		}
 		n, err := s.St.AddListItems(ctx, id, toItems(songs))
 		c.Songs += n

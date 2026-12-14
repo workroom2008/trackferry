@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -64,18 +65,28 @@ func run(args []string) error {
 	case len(args) == 1 && args[0] == "check":
 		_, err := load()
 		return err
+	case len(args) == 4 && args[0] == "verify":
+		signature, err := os.ReadFile(args[3] + ".sig")
+		if err != nil {
+			return err
+		}
+		return update.VerifyFile(args[1], args[2], args[3], string(signature))
 	case len(args) == 3:
 		key, err := load()
 		if err != nil {
 			return err
 		}
-		raw, err := os.ReadFile(args[2])
+		file, err := os.Open(args[2])
 		if err != nil {
 			return err
 		}
-		sum := sha256.Sum256(raw)
-		fmt.Println(base64.StdEncoding.EncodeToString(ed25519.Sign(key, update.Message(args[0], args[1], hex.EncodeToString(sum[:])))))
+		defer file.Close()
+		sum := sha256.New()
+		if _, err := io.Copy(sum, file); err != nil {
+			return err
+		}
+		fmt.Println(base64.StdEncoding.EncodeToString(ed25519.Sign(key, update.Message(args[0], args[1], hex.EncodeToString(sum.Sum(nil))))))
 		return nil
 	}
-	return errors.New("用法：keygen | check | 版本 架构 文件")
+	return errors.New("用法：keygen | check | [verify] 版本 平台 文件")
 }

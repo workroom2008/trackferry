@@ -19,6 +19,19 @@ import (
 	"time"
 )
 
+func TestEmbeddedReleasePublicKey(t *testing.T) {
+	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(releasePublicKey))
+	if err != nil {
+		t.Fatalf("decode shared release public key: %v", err)
+	}
+	if len(key) != ed25519.PublicKeySize {
+		t.Fatalf("shared release public key has %d bytes, want %d", len(key), ed25519.PublicKeySize)
+	}
+	if !KeyMatches(ed25519.PublicKey(key)) {
+		t.Fatal("Go release verifier must trust the shared release public key")
+	}
+}
+
 type world struct {
 	t    *testing.T
 	data string

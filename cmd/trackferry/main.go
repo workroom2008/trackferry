@@ -790,6 +790,7 @@ func serve() error {
 		}
 	}
 	dispatcher.Random = func(n int) []int64 { return takeover.Following(ctx, st, lib, n) }
+	dispatcher.Draw = func(n int) []int64 { return takeover.Draw(ctx, st, lib, n) }
 	played := func(dev, title, artist string, track int64) {
 		dispatcher.Drop(dev) // a song sent by hand ends a list
 		dispatcher.Remember(dev, title, artist, track, "")
@@ -839,7 +840,8 @@ func serve() error {
 	if runtime.GOOS == "linux" && checker.Image != "ffmpeg" {
 		checker.Installer = &update.Installer{Data: cfg.DataDir, Backup: st.Backup, Restart: func() { close(restart) }}
 	}
-	checker.SetTVDir(filepath.Join(update.Dir(cfg.DataDir), "tv"))
+	checker.SetClientAppDir(filepath.Join(cfg.DataDir, "apps"))
+	checker.MigrateLegacyTVCache(filepath.Join(update.Dir(cfg.DataDir), "tv"))
 	go checker.Run(ctx)
 	fund := &funding.Keeper{Client: checker.Client, Enabled: cfg.UpdateCheck, File: filepath.Join(update.Dir(cfg.DataDir), "funding.json"), Log: log}
 	atHome := home.New(home.Source{Hub: hub, Devices: st.Devices, Pending: st.PendingVolumes, Status: xm.PlayStatus,
@@ -989,7 +991,12 @@ func serve() error {
 	}
 	srv.MarkReady()
 	if tvEndpoint != nil {
-		stopTV := tvEndpoint.serve(ctx, srv.TVHandler(), log)
+		serverID, _ := st.ServerID(ctx)
+		mainPort := 18561
+		if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && tcpAddr.Port > 0 {
+			mainPort = tcpAddr.Port
+		}
+		stopTV := tvEndpoint.serve(ctx, srv.TVHandler(), serverID, mainPort, log)
 		defer stopTV()
 	}
 	time.AfterFunc(update.Settle, func() {
@@ -1082,6 +1089,7 @@ func resetAdmin() error {
 		return err
 	}
 	fmt.Println("管理密码已清除，所有浏览器已退出登录。")
+	fmt.Println("设好新密码后，管理员用户名恢复为 admin，可以再到「家庭成员」里改。")
 	logx.SetupCode(os.Stdout, code, cfg.PublicBaseURL)
 	return nil
 }

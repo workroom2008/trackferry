@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -13,20 +12,36 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"trackferry/internal/auth"
+	"trackferry/internal/library"
+	"trackferry/internal/listrules"
 	"trackferry/internal/lists"
 	"trackferry/internal/online"
 	"trackferry/internal/store"
 	"trackferry/internal/takeover"
 	"trackferry/internal/tv"
+	"trackferry/internal/update"
 )
 
 const tvAPI = "/api/tv/v1"
 
 // TVHandler is served on the pinned TLS port. It never mounts the admin application.
 func (s *Server) TVHandler() http.Handler {
+	return s.tvHandler(false)
+}
+
+func (s *Server) tvHandler(web bool) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+tvAPI+"/info", s.tvInfo)
-	mux.HandleFunc("POST "+tvAPI+"/pair", s.tvPairStart)
+	mux.HandleFunc("GET "+tvAPI+"/info", func(w http.ResponseWriter, r *http.Request) {
+		name := s.TV.Name
+		if web {
+			name = "TrackFerry"
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"name": name, "protocol": 1, "id": s.TV.Pin, "version": s.Build.Version, "web": web})
+	})
+	mux.HandleFunc("POST "+tvAPI+"/pair", func(w http.ResponseWriter, r *http.Request) {
+		s.tvPairStart(w, r, web)
+	})
 	mux.HandleFunc("POST "+tvAPI+"/pair/status", s.tvPairStatus)
 	mux.HandleFunc("POST "+tvAPI+"/pair/cancel", s.tvPairCancel)
 	read := func(path string, handler http.HandlerFunc) { mux.Handle("GET "+tvAPI+path, s.tvAuth(handler)) }
@@ -44,6 +59,7 @@ func (s *Server) TVHandler() http.Handler {
 	mux.Handle("POST "+tvAPI+"/sync", s.tvAuth(http.HandlerFunc(s.tvSync)))
 	mux.Handle("POST "+tvAPI+"/resolve", s.tvAuth(http.HandlerFunc(s.tvResolve)))
 	read("/playlists", s.libraryPlaylists)
+	read("/tracks", s.tvAllTracks) // 全部歌曲，与网页同一份分页
 	read("/tracks/{id}/favorite", s.isFavorite)
 	mux.Handle("PUT "+tvAPI+"/tracks/{id}/favorite", s.tvAuth(http.HandlerFunc(s.favorite)))
 	mux.Handle("POST "+tvAPI+"/playlists/{guid}/tracks", s.tvAuth(http.HandlerFunc(s.libraryPlaylistAdd)))
@@ -71,11 +87,7 @@ func (s *Server) TVHandler() http.Handler {
 	return securityHeaders(mux)
 }
 
-func (s *Server) tvInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"name": s.TV.Name, "protocol": 1, "id": s.TV.Pin, "version": s.Build.Version})
-}
-
-func (s *Server) tvPairStart(w http.ResponseWriter, r *http.Request) {
+func (s *Server) tvPairStart(w http.ResponseWriter, r *http.Request, web bool) {
 	var req struct {
 		Name       string `json:"name"`
 		Commitment string `json:"commitment"`
@@ -88,7 +100,10 @@ func (s *Server) tvPairStart(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		address = r.RemoteAddr
 	}
-	id, err := s.TV.Start(address, req.Name, req.Commitment, req.TokenHash)
+	peer := net.ParseIP(address)
+	remote := web || !(peer.IsPrivate() || peer.IsLoopback() || peer.IsLinkLocalUnicast()) ||
+		r.Header.Get("Forwarded") != "" || r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Real-IP") != ""
+	id, err := s.TV.Start(address, req.Name, req.Commitment, req.TokenHash, remote)
 	if err != nil {
 		tvError(w, err)
 		return
@@ -125,12 +140,26 @@ func (s *Server) tvPairCancel(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) tvApprove(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Code string `json:"code"`
+		Code     string `json:"code"`
+		Password string `json:"password"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
-	d, err := s.TV.Approve(r.Context(), req.Code)
+	verified := false
+	if req.Password != "" {
+		if s.throttled(w, r) {
+			return
+		}
+		user, err := s.Store.AdminUser(r.Context())
+		if err != nil || user.Disabled || !auth.Verify(req.Password, user.PasswordHash, user.Salt, user.Iterations) {
+			s.limiter.Fail(clientKey(r), time.Now())
+			writeError(w, http.StatusForbidden, "bad_password", "管理员密码不正确")
+			return
+		}
+		verified = true
+	}
+	d, err := s.TV.Approve(r.Context(), req.Code, verified)
 	if err != nil {
 		tvError(w, err)
 		return
@@ -196,6 +225,8 @@ func (s *Server) tvAuth(next http.Handler) http.Handler {
 
 func tvError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, tv.ErrPassword):
+		writeError(w, http.StatusForbidden, "tv_password_required", err.Error())
 	case errors.Is(err, tv.ErrExpired):
 		writeError(w, http.StatusGone, "pair_expired", err.Error())
 	case errors.Is(err, tv.ErrInvalid):
@@ -232,6 +263,14 @@ func tvTracks(rows []store.TrackRow) []tvTrack {
 		out = append(out, tvTrackFrom(t))
 	}
 	return out
+}
+
+// tvAllTracks pages through every song like the web's 「全部歌曲」, fifty at a time,
+// in the TV's own track shape: no file paths leave for the television.
+func (s *Server) tvAllTracks(w http.ResponseWriter, r *http.Request) {
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	got := s.Library.CatalogTracks(page, 0, r.URL.Query().Get("sort"))
+	writeJSON(w, http.StatusOK, library.CatalogPage[tvTrack]{Items: tvTracks(got.Items), Page: got.Page, Pages: got.Pages, Total: got.Total})
 }
 
 func (s *Server) tvShelf(w http.ResponseWriter, r *http.Request) {
@@ -278,7 +317,7 @@ func (s *Server) tvQueue(w http.ResponseWriter, r *http.Request) {
 	var songs []listSong
 	if q.Get("source") == "random" { // what comes after a song that was put on alone, as in the browser
 		name = "接着随机放"
-		for _, id := range s.following(fullList) {
+		for _, id := range s.following(listrules.Follow) {
 			if t, ok := s.Library.Track(id); ok {
 				songs = append(songs, listSong{Item: takeover.Item{ID: t.ID}})
 			}
@@ -402,19 +441,14 @@ func (s *Server) tvAppFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no_update", "这个服务器不提供电视应用更新")
 		return
 	}
-	path, st, err := s.Update.TVFile(r.URL.Query().Get("abi"))
+	f, st, err := s.Update.OpenClientApp(r.Context(), update.AppTarget{Platform: "tv", Arch: r.URL.Query().Get("abi")})
 	if err != nil {
 		writeError(w, http.StatusConflict, "not_ready", err.Error())
-		return
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		writeError(w, http.StatusConflict, "not_ready", "新版电视应用还没有准备好")
 		return
 	}
 	defer f.Close()
 	w.Header().Set("Content-Type", "application/vnd.android.package-archive")
 	w.Header().Set("X-TrackFerry-SHA256", st.SHA256)
 	w.Header().Set("X-TrackFerry-Version", st.Version)
-	http.ServeContent(w, r, filepath.Base(path), time.Time{}, f)
+	http.ServeContent(w, r, filepath.Base(f.Name()), time.Time{}, f)
 }

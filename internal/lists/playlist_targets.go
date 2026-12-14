@@ -171,6 +171,14 @@ func (s *Service) WriteNamed(ctx context.Context, sg Song, name string, on bool)
 	if len(hits) > 1 && (!on || source != "") {
 		return "", nil, fmt.Errorf("有多张“%s”，请在曲库里选择要更新的歌单", title)
 	}
+	// 语音删歌按家庭设备主体检查歌单管理者：有管理者则不删并语音告知。
+	if !on && s.St != nil {
+		for _, p := range hits {
+			if ms, merr := s.St.ListManagers(ctx, p.ID); merr == nil && len(ms) > 0 {
+				return "", nil, &ListLockedError{Name: p.Name}
+			}
+		}
+	}
 	ids := make([]string, len(hits))
 	for i, p := range hits {
 		ids[i] = p.ID

@@ -21,6 +21,11 @@ type AdminCredential struct {
 
 // AdminCredential returns the admin password hash, or ErrNotFound before setup.
 func (s *Store) AdminCredential(ctx context.Context) (AdminCredential, error) {
+	if u, err := s.AdminUser(ctx); err == nil {
+		return AdminCredential{Hash: u.PasswordHash, Salt: u.Salt, Iterations: u.Iterations}, nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return AdminCredential{}, err
+	}
 	var c AdminCredential
 	err := s.rd.QueryRowContext(ctx, "SELECT password_hash, salt, iterations FROM admin WHERE id = 1").
 		Scan(&c.Hash, &c.Salt, &c.Iterations)
@@ -33,13 +38,29 @@ func (s *Store) AdminCredential(ctx context.Context) (AdminCredential, error) {
 // SetAdminCredential stores the admin password hash. When replace is false it fails if one
 // already exists, so two concurrent first-run setups cannot both win.
 func (s *Store) SetAdminCredential(ctx context.Context, c AdminCredential, replace bool) error {
-	now := ts(time.Now())
-	q := "INSERT INTO admin(id, password_hash, salt, iterations, created_at, updated_at) VALUES (1, ?, ?, ?, ?, ?)"
-	if replace {
-		q += " ON CONFLICT(id) DO UPDATE SET password_hash = excluded.password_hash, salt = excluded.salt, iterations = excluded.iterations, updated_at = excluded.updated_at"
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	_, err := s.db.ExecContext(ctx, q, c.Hash, c.Salt, c.Iterations, now, now)
-	return err
+	defer tx.Rollback()
+
+	now := ts(time.Now())
+	qAdmin := "INSERT INTO admin(id, password_hash, salt, iterations, created_at, updated_at) VALUES (1, ?, ?, ?, ?, ?)"
+	if replace {
+		qAdmin += " ON CONFLICT(id) DO UPDATE SET password_hash = excluded.password_hash, salt = excluded.salt, iterations = excluded.iterations, updated_at = excluded.updated_at"
+	}
+	if _, err := tx.ExecContext(ctx, qAdmin, c.Hash, c.Salt, c.Iterations, now, now); err != nil {
+		return err
+	}
+
+	qUser := "INSERT INTO users(id, username, display_name, role, password_hash, salt, iterations, disabled, created_at, updated_at) VALUES (1, 'admin', '管理员', 'admin', ?, ?, ?, 0, ?, ?)"
+	if replace {
+		qUser += " ON CONFLICT(id) DO UPDATE SET password_hash = excluded.password_hash, salt = excluded.salt, iterations = excluded.iterations, updated_at = excluded.updated_at"
+	}
+	if _, err := tx.ExecContext(ctx, qUser, c.Hash, c.Salt, c.Iterations, now, now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func hashToken(token string) []byte {
@@ -47,12 +68,20 @@ func hashToken(token string) []byte {
 	return h[:]
 }
 
-// CreateSession stores a session for token until expires. name is what the browser is called;
-// when another live session already goes by it, a number is added: "iPhone 2".
+// CreateSession stores a session for token belonging to admin (id=1).
 func (s *Store) CreateSession(ctx context.Context, token string, expires time.Time, name string) error {
+	return s.CreateSessionForUser(ctx, 1, token, expires, name)
+}
+
+// CreateSessionForUser stores a session for token belonging to userID.
+func (s *Store) CreateSessionForUser(ctx context.Context, userID int64, token string, expires time.Time, name string) error {
+	if userID <= 0 {
+		userID = 1
+	}
 	name = s.FreeName(ctx, name)
-	_, err := s.db.ExecContext(ctx, "INSERT INTO sessions(token_hash, created_at, expires_at, name) VALUES (?, ?, ?, ?)",
-		hashToken(token), ts(time.Now()), ts(expires), name)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions(token_hash, created_at, expires_at, name, user_id, experience_mode)
+		VALUES (?, ?, ?, ?, ?, `+initialModeSQL+`)`,
+		hashToken(token), ts(time.Now()), ts(expires), name, userID, userID)
 	return err
 }
 
@@ -138,10 +167,16 @@ func (s *Store) ResetAdmin(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "DELETE FROM sessions"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM client_devices WHERE user_id = 1"); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM admin"); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM sessions"); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM users WHERE role = 'admin'"); err != nil {
 		return err
 	}
 	return tx.Commit()

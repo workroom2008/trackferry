@@ -239,7 +239,7 @@ internal fun FerryTile(modifier: Modifier = Modifier, onClick: () -> Unit, enabl
     val shape = RoundedCornerShape(13.dp)
     Surface(
         onClick = onClick, onLongClick = onLongClick, enabled = enabled,
-        modifier = modifier.onFocusChanged { focus = it.isFocused }
+        modifier = modifier.tapToClick(enabled = enabled, onLongClick = onLongClick, onClick = onClick).onFocusChanged { focus = it.isFocused }
             .border(2.dp, outline, shape),
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(containerColor = Glass, focusedContainerColor = Color(0xFF283137), contentColor = Ink, focusedContentColor = Ink),

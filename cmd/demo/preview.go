@@ -20,6 +20,7 @@ import (
 	"trackferry/internal/api"
 	"trackferry/internal/auth"
 	"trackferry/internal/config"
+	"trackferry/internal/feiniu"
 	"trackferry/internal/library"
 	"trackferry/internal/lists"
 	"trackferry/internal/live"
@@ -60,6 +61,12 @@ func runPreview() error {
 	defer st.Close()
 
 	// 预置演示管理员密码，默认 123456，可用 TRACKFERRY_PREVIEW_PASSWORD 覆盖
+	// 端口默认 18561；设计比对脚本会另开一个端口，免得和开着的预览服抢
+	port := os.Getenv("TRACKFERRY_PREVIEW_PORT")
+	if port == "" {
+		port = "18561"
+	}
+	base := "http://127.0.0.1:" + port
 	password := os.Getenv("TRACKFERRY_PREVIEW_PASSWORD")
 	if password == "" {
 		password = "123456"
@@ -107,13 +114,18 @@ func runPreview() error {
 	}
 	sources := online.New(log, online.Client())
 	router := &routing.Router{Library: lib, Lists: shelf, Online: sources}
-	streams := stream.New("http://127.0.0.1:18561", musicDir)
+	streams := stream.New(base, musicDir)
 	hub := live.New()
 
 	// 预置音乐闹钟服务（模拟响铃 30 秒，支持真实点「试听 / 延后 5 分钟 / 立即停止」）
 	// 先放一份简化的元旦安排让闹钟页立刻有日历可查；「立即更新」与定时更新照常去公开来源拉真实放假安排
+	// TRACKFERRY_PREVIEW_OFFLINE=1 时完全不联网（设计比对脚本用，结果不随网络变）
 	cal := alarm.NewCalendar("")
-	go cal.Run(ctx, log)
+	if os.Getenv("TRACKFERRY_PREVIEW_OFFLINE") == "1" {
+		cal.Sources = nil
+	} else {
+		go cal.Run(ctx, log)
+	}
 	for _, y := range []int{time.Now().Year(), time.Now().Year() + 1} {
 		_ = cal.Load(y, []byte(fmt.Sprintf(`{"year":%d,"days":[{"name":"元旦","date":"%d-01-01","isOffDay":true}]}`, y, y)))
 	}
@@ -183,8 +195,14 @@ func runPreview() error {
 		}
 	}()
 
+	// 没登录的飞牛：不联网，只为挂上曲库页要的状态和封面接口，否则曲库页显示「没有这个接口」
+	fn, err := feiniu.NewManager(filepath.Join(privDir, "feiniu.json"))
+	if err != nil {
+		return err
+	}
+
 	srv := api.New(api.Options{
-		Config:  config.Config{Listen: ":18561", DataDir: tmp, PublicBaseURL: "http://127.0.0.1:18561", TakeoverSpeakers: []string{"客厅触屏音箱", "卧室音箱 Pro", "书房小爱 Play"}},
+		Config:  config.Config{Listen: ":" + port, DataDir: tmp, PublicBaseURL: base, TakeoverSpeakers: []string{"客厅触屏音箱", "卧室音箱 Pro", "书房小爱 Play"}},
 		Store:   st,
 		Token:   "preview-token",
 		Build:   api.Build{Version: "preview", Commit: "demo"},
@@ -193,6 +211,7 @@ func runPreview() error {
 		Remote:  tv.NewRemote(),
 		Stream:  streams,
 		Library: lib,
+		Feiniu:  fn,
 		Router:  router,
 		Lists:   shelf,
 		Live:    hub,
@@ -202,7 +221,7 @@ func runPreview() error {
 		Alarms:  alSvc,
 	})
 
-	httpSrv := &http.Server{Addr: ":18561", Handler: wrapPreviewMotion(srv.Handler(), lib, log)}
+	httpSrv := &http.Server{Addr: ":" + port, Handler: wrapPreviewMotion(srv.Handler(), lib, log)}
 	go func() {
 		<-ctx.Done()
 		_ = httpSrv.Close()
@@ -210,7 +229,7 @@ func runPreview() error {
 
 	fmt.Println("────────────────────────────────────────────────────")
 	fmt.Println("  TrackFerry 虚构数据预览服务已启动")
-	fmt.Println("  地址：http://127.0.0.1:18561")
+	fmt.Println("  地址：" + base)
 	fmt.Println("  登录密码：" + password)
 	fmt.Println("  已预置：3 台虚构音箱、3 条闹钟、虚构曲库与实时日志")
 	fmt.Println("  动效演示：本机取流模拟 3.4s 慢加载；推歌/切输出模拟 1.8s 摆渡")

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -105,6 +106,43 @@ func TestTVAppRefusesTheServerSignature(t *testing.T) {
 	}
 	if _, _, err := c.TVFile("arm64-v8a"); err == nil {
 		t.Fatal("handed out an unsigned app")
+	}
+}
+
+func TestTVAppMigratesTheVerifiedLegacyCache(t *testing.T) {
+	abi := TVABIs[0]
+	checker, hits := tvWorld(t, "apk bytes", func(sum string) []byte { return Message("1.3.0", "android/"+abi, sum) })
+	if _, err := checker.PrepareTV(context.Background(), abi); err != nil {
+		t.Fatal(err)
+	}
+	if state := waitTV(t, checker); state.Phase != "ready" {
+		t.Fatalf("fixture not ready: %+v", state)
+	}
+	path, _, err := checker.TVFile(abi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldDir := filepath.Dir(path)
+	oldName := filepath.Join(oldDir, "trackferry-tv-1.3.0-"+abi+".apk")
+	for _, suffix := range []string{"", ".sig"} {
+		if err := os.Rename(path+suffix, oldName+suffix); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unrelated := filepath.Join(oldDir, "keep.txt")
+	if err := os.WriteFile(unrelated, []byte("other"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checker.SetClientAppDir(t.TempDir())
+	checker.MigrateLegacyTVCache(oldDir)
+	if _, state, err := checker.TVFile(abi); err != nil || state.Phase != "ready" || hits.Load() != 1 {
+		t.Fatalf("signed tv cache not reused: %+v, %v, requests %d", state, err, hits.Load())
+	}
+	if _, err := os.Stat(oldName); !os.IsNotExist(err) {
+		t.Fatal("legacy APK remains")
+	}
+	if _, err := os.Stat(unrelated); err != nil {
+		t.Fatal("unrelated legacy file was removed")
 	}
 }
 

@@ -8,12 +8,17 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"trackferry/internal/store"
 )
 
 // Every browser signed in with the one family password is its own: named apart, renamed
 // alone, signed out alone.
 func TestBrowsersSharingAPasswordStayApart(t *testing.T) {
 	s, _ := newServer(t)
+	if err := s.Store.SetAdminCredential(t.Context(), store.AdminCredential{Hash: []byte("h"), Salt: []byte("s"), Iterations: 1}, false); err != nil {
+		t.Fatal(err)
+	}
 	h := s.Handler()
 	signIn := func(ua string) *http.Cookie {
 		w := httptest.NewRecorder()

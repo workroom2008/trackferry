@@ -142,7 +142,7 @@ func (s *Server) libraryPlaylists(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if source == "all" {
 			all, unavailable, err = s.Lists.PlaylistInventory(ctx)
-			if err == nil && strings.HasPrefix(r.URL.Path, tvAPI+"/") {
+			if err == nil && (strings.HasPrefix(r.URL.Path, tvAPI+"/") || r.URL.Path == clientAPI+"/playlists") {
 				if synced, syncErr := s.Lists.Mirrors(ctx); syncErr == nil {
 					all = append(all, synced...)
 				}
@@ -154,8 +154,9 @@ func (s *Server) libraryPlaylists(w http.ResponseWriter, r *http.Request) {
 			listError(w, err)
 			return
 		}
+		p := principalOrFamily(r.Context())
 		writeJSON(w, http.StatusOK, map[string]any{
-			"playlists": all, "sources": s.Lists.PlaylistSources(ctx), "unavailable": unavailable, "linked": true,
+			"playlists": s.decorateLists(ctx, p, all), "sources": s.Lists.PlaylistSources(ctx), "unavailable": unavailable, "linked": true,
 			"home": s.Lists.Home(), "writable": source == lists.HomeLocal,
 		})
 		return
@@ -176,7 +177,8 @@ func (s *Server) libraryPlaylists(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// linked: the playlists can be read. writable: they are kept here and can be made here.
-	writeJSON(w, http.StatusOK, map[string]any{"playlists": out, "linked": ready, "home": home, "writable": ready && home == lists.HomeLocal})
+	p := principalOrFamily(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"playlists": s.decorateLists(r.Context(), p, out), "linked": ready, "home": home, "writable": ready && home == lists.HomeLocal})
 }
 
 func (s *Server) libraryPlaylist(w http.ResponseWriter, r *http.Request) {
@@ -190,7 +192,16 @@ func (s *Server) libraryPlaylist(w http.ResponseWriter, r *http.Request) {
 		listError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"name": l.Name, "coverId": l.Cover, "local": l.Local, "from": l.From, "tracks": tracksOf(es), "entries": es, "total": len(es), "random_excluded": s.Lists.RandomExcluded(ctx, l.ID), "listening": s.Lists.PlaylistListening(ctx, l.ID), "resume": s.Lists.ResumePlaylist(ctx, l.ID, es)})
+	dl := s.decorateList(ctx, principalOrFamily(r.Context()), l)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name": l.Name, "coverId": l.Cover, "local": l.Local, "from": l.From,
+		"tracks": tracksOf(es), "entries": es, "total": len(es),
+		"random_excluded": s.Lists.RandomExcluded(ctx, l.ID),
+		"listening":       s.Lists.PlaylistListening(ctx, l.ID),
+		"resume":          s.Lists.ResumePlaylist(ctx, l.ID, es),
+		"can_manage":      dl.CanManage,
+		"managers":        dl.Managers,
+	})
 }
 
 func (s *Server) listListening(w http.ResponseWriter, r *http.Request) {
@@ -226,9 +237,13 @@ func (s *Server) listRandomExclusion(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) || !s.hasLists(w) {
 		return
 	}
+	listID := r.PathValue("id")
+	if !s.checkListManage(w, r, listID, "修改这个歌单的随机设置") {
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	if err := s.Lists.SetRandomExcluded(ctx, r.PathValue("id"), req.Exclude); err != nil {
+	if err := s.Lists.SetRandomExcluded(ctx, listID, req.Exclude); err != nil {
 		listError(w, err)
 		return
 	}
@@ -322,8 +337,22 @@ func (s *Server) writeFavorites(w http.ResponseWriter, r *http.Request, song lis
 		listError(w, err)
 		return
 	}
-	now, _ := s.Lists.IsFavorite(ctx, song)
-	writeJSON(w, http.StatusOK, map[string]any{"favorite": now, "targets": results})
+	now, err := s.Lists.IsFavorite(ctx, song)
+	if err != nil {
+		listError(w, err)
+		return
+	}
+	_, changed, _ := lists.WriteCounts(results)
+	reply := map[string]any{"favorite": now, "targets": results, "changed": changed > 0}
+	if song.Track > 0 {
+		reply["track_id"] = song.Track
+		if changed > 0 && s.Store != nil {
+			_, _ = s.Store.RecordLibraryChange(r.Context(), store.EntityTrack, strconv.FormatInt(song.Track, 10), store.ChangeUpsert)
+		}
+	} else {
+		reply["online"] = song.Key
+	}
+	writeJSON(w, http.StatusOK, reply)
 }
 
 // listsView is where the lists are kept and what there is.
@@ -340,7 +369,7 @@ func (s *Server) listsView(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	if all, err := s.Lists.Playlists(ctx); err == nil {
-		out["playlists"] = all
+		out["playlists"] = s.decorateLists(ctx, principalOrFamily(r.Context()), all)
 	} else {
 		out["error"] = err.Error()
 	}
@@ -397,7 +426,11 @@ func (s *Server) listCreate(w http.ResponseWriter, r *http.Request) {
 		listError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, l)
+	p := principalOrFamily(r.Context())
+	if p.IsMember() && s.Store != nil {
+		_ = s.Store.SetListManagers(ctx, l.ID, []int64{p.UserID})
+	}
+	writeJSON(w, http.StatusOK, s.decorateList(ctx, p, l))
 }
 
 func (s *Server) writePlaylists(w http.ResponseWriter, r *http.Request) {
@@ -430,7 +463,11 @@ func (s *Server) listRename(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) || !s.hasLists(w) {
 		return
 	}
-	if err := s.Lists.Rename(r.Context(), r.PathValue("id"), req.Name); err != nil {
+	listID := r.PathValue("id")
+	if !s.checkListManage(w, r, listID, "改这个歌单的名字") {
+		return
+	}
+	if err := s.Lists.Rename(r.Context(), listID, req.Name); err != nil {
 		if errors.Is(err, lists.ErrBadName) {
 			writeError(w, http.StatusBadRequest, "bad_name", err.Error())
 			return
@@ -445,20 +482,27 @@ func (s *Server) listDelete(w http.ResponseWriter, r *http.Request) {
 	if !s.hasLists(w) {
 		return
 	}
-	if err := s.Lists.Delete(r.Context(), r.PathValue("id")); err != nil {
+	listID := r.PathValue("id")
+	if !s.checkListManage(w, r, listID, "删除这个歌单") {
+		return
+	}
+	if err := s.Lists.Delete(r.Context(), listID); err != nil {
 		listError(w, err)
 		return
 	}
-	if err := s.Store.SetListCover(r.Context(), r.PathValue("id"), nil); err != nil {
+	if s.Store != nil {
+		_ = s.Store.DeleteListManagers(r.Context(), listID)
+	}
+	if err := s.Store.SetListCover(r.Context(), listID, nil); err != nil {
 		s.Log.Warn("歌单　未能清除自定义封面", "原因", err)
 	}
-	if err := s.Lists.SetRandomExcluded(r.Context(), r.PathValue("id"), false); err != nil {
+	if err := s.Lists.SetRandomExcluded(r.Context(), listID, false); err != nil {
 		s.Log.Warn("歌单　未能清除随机排除设置", "原因", err)
 	}
-	if err := s.Store.ClearPlaylistProgress(r.Context(), s.Lists.PlaylistKey(r.Context(), r.PathValue("id"))); err != nil {
+	if err := s.Store.ClearPlaylistProgress(r.Context(), s.Lists.PlaylistKey(r.Context(), listID)); err != nil {
 		s.Log.Warn("歌单　未能清除播放进度", "原因", err)
 	}
-	_ = s.Store.SetSetting(r.Context(), "lists.listening:"+s.Lists.PlaylistKey(r.Context(), r.PathValue("id")), "")
+	_ = s.Store.SetSetting(r.Context(), "lists.listening:"+s.Lists.PlaylistKey(r.Context(), listID), "")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -505,9 +549,13 @@ func (s *Server) listRemove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "no_song", "不知道是哪首歌")
 		return
 	}
+	listID := r.PathValue("id")
+	if !s.checkListManage(w, r, listID, "删里面的歌") {
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	changed, err := s.Lists.Remove(ctx, r.PathValue("id"), req.Ref, req.Title, req.Artist)
+	changed, err := s.Lists.Remove(ctx, listID, req.Ref, req.Title, req.Artist)
 	if err != nil {
 		listError(w, err)
 		return

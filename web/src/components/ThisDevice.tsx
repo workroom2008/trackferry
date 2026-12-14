@@ -41,7 +41,7 @@ export function ThisDevice() {
     : `当前固定为「${theme.preset.label}」`;
   return (
     <Setting id="me" icon={<PhoneIcon />} title="这台设备" state={name || undefined} light="ok"
-      says="全家共用一个密码，每台设备各有名字与外观。往音箱送歌时会写上是谁点的">
+      says="每台设备各有名字与外观。往音箱送歌时会写上是哪台设备点的">
       <form className="st-row" onSubmit={save}>
         <span><b>名字</b><small>{name ? '最多 20 个字' : unread || '正在读取名字…'}</small></span>
         <div className="device-row">

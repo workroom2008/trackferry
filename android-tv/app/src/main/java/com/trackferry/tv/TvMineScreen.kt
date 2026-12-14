@@ -156,7 +156,7 @@ internal fun SoundPanel(short: Boolean, modifier: Modifier = Modifier) {
 private fun PresetChip(label: String, chosen: Boolean, modifier: Modifier, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(22.dp)
-    androidx.tv.material3.Surface(onClick = onClick, modifier = modifier.height(44.dp).onFocusChanged { focused = it.isFocused }
+    androidx.tv.material3.Surface(onClick = onClick, modifier = modifier.tapToClick(onClick = onClick).height(44.dp).onFocusChanged { focused = it.isFocused }
         .then(if (chosen && !focused) Modifier.border(1.5.dp, FishLow, shape) else Modifier),
         shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(shape),
         colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(

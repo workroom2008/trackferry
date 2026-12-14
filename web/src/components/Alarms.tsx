@@ -16,8 +16,10 @@ import {
   type Track,
 } from '../api';
 import { deviceTitle } from '../copy';
+import { useSession } from '../session';
 import { Notice } from './Notice';
 import { Pick } from './Pick';
+import { AlarmGrantsSheet } from './FamilyMembers';
 import { Sheet } from './Sheet';
 import { useToast } from './Toast';
 import './alarms.css';
@@ -128,11 +130,15 @@ export function AlarmsPanel({
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<Alarm | 'new' | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [grantsOpen, setGrantsOpen] = useState(false);
   const [toast, say] = useToast();
+  const { canSettings, canManageSpeakerAlarm } = useSession();
+
+  const presentDevices = devices.filter((d) => d.in_account && canManageSpeakerAlarm(d.device_id));
 
   useEffect(() => {
-    if (createTick > 0) setEditing('new');
-  }, [createTick]);
+    if (createTick > 0 && presentDevices.length > 0) setEditing('new');
+  }, [createTick, presentDevices.length]);
 
   const refreshCal = async () => {
     setCalBusy(true);
@@ -172,8 +178,7 @@ export function AlarmsPanel({
   const toggle = async (a: Alarm, enabled: boolean) => {
     setBusyId(a.id);
     try {
-      const { id: _id, device_name: _dn, last_run_at: _lr, last_status: _ls, last_error: _le, next: _n, calendar_warning: _cw, active: _ac, ...rest } = a;
-      await api.updateAlarm(a.id, { ...rest, enabled });
+      await api.updateAlarm(a.id, { ...a, enabled });
       await load();
     } catch (e) {
       say({ tone: 'bad', text: (e as ApiError).message });
@@ -203,8 +208,6 @@ export function AlarmsPanel({
     }
   };
 
-  const presentDevices = devices.filter((d) => d.in_account);
-
   return (
     <div className="alarms-wrap">
       {error && <Notice tone="error" title={error} />}
@@ -215,8 +218,8 @@ export function AlarmsPanel({
         <div className="empty">
           {presentDevices.length === 0 ? (
             <>
-              <p>请先关联小米账号并同步音箱，再创建音乐闹钟。</p>
-              {onRescan && <button type="button" className="btn btn-primary" onClick={onRescan}>关联小米账号</button>}
+              <p>{canSettings ? '请先关联小米账号并同步音箱，再创建音乐闹钟。' : '目前没有授权给你管理闹钟的音箱，请管理员在「家庭成员」中分配。'}</p>
+              {canSettings && onRescan && <button type="button" className="btn btn-primary" onClick={onRescan}>关联小米账号</button>}
             </>
           ) : (
             <>
@@ -230,6 +233,7 @@ export function AlarmsPanel({
           {alarms.map((a) => {
             const isRinging = a.active?.status === 'ringing';
             const isSnoozed = a.active?.status === 'snoozed';
+            const editable = a.can_edit !== false && canManageSpeakerAlarm(a.device_id);
             return (
               <li key={a.id} className={`alarm-card ${a.enabled ? '' : 'off'} ${isRinging ? 'ringing' : ''}`}>
                 {a.active && (
@@ -257,6 +261,7 @@ export function AlarmsPanel({
                   <div className="alarm-title">
                     <b>{a.name}</b>
                     {a.device_name && <span className="alarm-pill">{a.device_name}</span>}
+                    {a.created_by_name && <span className="alarm-pill">{a.created_by_name}建的</span>}
                     {isRinging && <span className="alarm-pill ring">响铃中</span>}
                     {isSnoozed && <span className="alarm-pill ring">延后中</span>}
                     {!a.active && a.last_status === 'failed' && <span className="alarm-pill bad" title={a.last_error}>上次失败</span>}
@@ -284,19 +289,25 @@ export function AlarmsPanel({
                 </div>
 
                 <div className="alarm-side">
-                  <button type="button" className="btn btn-small btn-quiet" disabled={busyId === a.id} onClick={() => void act(a.id, 'test')}>试听</button>
-                  <button type="button" className="btn btn-small" disabled={busyId === a.id} onClick={() => setEditing(a)}>编辑</button>
-                  <label className="switch">
-                    <input
-                      type="checkbox"
-                      role="switch"
-                      checked={a.enabled}
-                      disabled={busyId === a.id}
-                      onChange={(e) => void toggle(a, e.target.checked)}
-                      aria-label={`启用闹钟 ${a.name}`}
-                    />
-                    <span />
-                  </label>
+                  {editable ? (
+                    <>
+                      <button type="button" className="btn btn-small btn-quiet" disabled={busyId === a.id} onClick={() => void act(a.id, 'test')}>试听</button>
+                      <button type="button" className="btn btn-small" disabled={busyId === a.id} onClick={() => setEditing(a)}>编辑</button>
+                      <label className="switch">
+                        <input
+                          type="checkbox"
+                          role="switch"
+                          checked={a.enabled}
+                          disabled={busyId === a.id}
+                          onChange={(e) => void toggle(a, e.target.checked)}
+                          aria-label={`启用闹钟 ${a.name}`}
+                        />
+                        <span />
+                      </label>
+                    </>
+                  ) : (
+                    <span className="muted">{a.enabled ? '已开启 · 只读' : '已关闭 · 只读'}</span>
+                  )}
                 </div>
               </li>
             );
@@ -307,6 +318,13 @@ export function AlarmsPanel({
       <p className="spk-foot muted">
         独立于小爱自带闹钟，需 NAS 与音箱在线；响铃时说「停止播放」或「关闭闹钟」即可停播，不触发随机连播。
       </p>
+      {canSettings && (
+        <p className="spk-foot muted alarm-cal">
+          <span>家庭成员只能在你授权的音箱上设闹钟；响铃时谁都能停止、延后。</span>
+          <button type="button" className="btn btn-small" onClick={() => setGrantsOpen(true)}>谁能设闹钟</button>
+        </p>
+      )}
+      {grantsOpen && <AlarmGrantsSheet speakers={devices.filter((d) => d.in_account)} onClose={() => setGrantsOpen(false)} />}
       <p className="spk-foot muted alarm-cal">
         <span>
           {cal.years.length > 0 ? <>法定调休日历：已有 {cal.years.join(' / ')} 年</> : <>还没拿到法定调休日历，法定工作日闹钟暂按普通周一到周五响</>}
@@ -314,9 +332,11 @@ export function AlarmsPanel({
           。数据来自开源项目 holiday-cn，跟着国务院放假通知自动更新。
           {cal.error && <small className="field-error">上次更新没成功：{cal.error}</small>}
         </span>
-        <button type="button" className="btn btn-small" disabled={calBusy} onClick={refreshCal}>
-          {calBusy ? '更新中…' : '立即更新'}
-        </button>
+        {canSettings && (
+          <button type="button" className="btn btn-small" disabled={calBusy} onClick={refreshCal}>
+            {calBusy ? '更新中…' : '立即更新'}
+          </button>
+        )}
       </p>
 
       {editing && (
@@ -376,6 +396,7 @@ function AlarmEditor({
 
   const sourceTab: SourceTab = form.source_kind === 'track' || form.source_kind === 'online' ? 'single' : form.source_kind;
 
+  const { canSettings: canReadServers } = useSession(); // 曲库服务器名字只给管理员读
   useEffect(() => {
     api.playlists().then((r) => setPlaylists(r.playlists ?? [])).catch(() => {});
     api.charts().then((r) => {
@@ -384,14 +405,14 @@ function AlarmEditor({
       );
       setChartOpts(flat);
     }).catch(() => {});
-    api.servers().then((r) => {
+    if (canReadServers) api.servers().then((r) => {
       const map: Record<string, string> = {};
       for (const sv of (r.servers ?? []) as MusicServer[]) {
         map[sv.source] = sv.name;
       }
       setSubNames(map);
     }).catch(() => {});
-  }, []);
+  }, [canReadServers]);
 
   const sourceDisplayName = (src: string) => subNames[src] || PLATFORM_NAMES[src] || src;
 

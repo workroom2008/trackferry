@@ -76,6 +76,11 @@ func (s *Server) listCover(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if r.Method != http.MethodGet && id != "favorites" {
+		if !s.checkListManage(w, r, id, "更换这个歌单的封面") {
+			return
+		}
+	}
 	var picture []byte
 	if r.Method == http.MethodPut {
 		var err error

@@ -8,6 +8,7 @@ package online
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -340,7 +341,35 @@ func describe(err error) string {
 		}
 		return "连不上平台"
 	}
+	if errors.Is(err, context.Canceled) {
+		return "没等它回答：别处已经找到了"
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		return "平台回到一半断了"
+	}
+	var se *json.SyntaxError
+	var te *json.UnmarshalTypeError
+	if errors.As(err, &se) || errors.As(err, &te) {
+		return "平台回的不是歌曲数据，可能地址不对、要先登录，或者被拦下了"
+	}
+	// 自己加的音乐服务器等写好的中文原因（「用户名或密码不对」「服务器说：…」）原样给人看，只要不带地址
+	if msg := err.Error(); readableReason(msg) {
+		return msg
+	}
 	return "平台返回了看不懂的内容"
+}
+
+// readableReason 是写给人看的原因：有汉字、不长、不带地址。
+func readableReason(msg string) bool {
+	if msg == "" || len([]rune(msg)) > 60 || strings.Contains(msg, "://") || strings.ContainsAny(msg, "/\\") && strings.Contains(msg, ".") {
+		return false
+	}
+	for _, r := range msg {
+		if r >= 0x4e00 && r <= 0x9fff {
+			return true
+		}
+	}
+	return false
 }
 
 // reason is describe with what the platform's answer looked like, for the log. Other errors
@@ -526,22 +555,9 @@ func (s *Service) Find(ctx context.Context, readings []Reading, request string) 
 		}
 	}
 	if found != nil {
-		// A song found for a voice ask is named and put among the offered, and kept, so its
-		// words can be asked for by key and it can be played again. The page's search does
-		// the same for what it shows.
-		found.Candidate.Key = found.Candidate.Source + ":" + found.Candidate.ID
-		s.offMu.Lock()
-		if s.offered == nil {
-			s.offered = map[string]Candidate{}
-		}
-		if _, ok := s.offered[found.Candidate.Key]; !ok {
-			s.order = append(s.order, found.Candidate.Key)
-		}
-		s.offered[found.Candidate.Key] = found.Candidate
-		s.offMu.Unlock()
-		if s.Remember != nil {
-			go s.Remember(map[string]Saved{found.Candidate.Key: savedOf(found.Candidate)})
-		}
+		selected := []Candidate{found.Candidate}
+		s.offer(selected)
+		found.Candidate = selected[0]
 	}
 	return found, outs
 }
@@ -1556,6 +1572,11 @@ func (s *Service) Search(ctx context.Context, q string) ([]Candidate, []Outcome)
 			break
 		}
 	}
+	s.offer(out)
+	return out, outs
+}
+
+func (s *Service) offer(out []Candidate) {
 	s.offMu.Lock()
 	defer s.offMu.Unlock()
 	if s.offered == nil {
@@ -1580,7 +1601,6 @@ func (s *Service) Search(ctx context.Context, q string) ([]Candidate, []Outcome)
 		}
 		go s.Remember(keep)
 	}
-	return out, outs
 }
 
 func savedOf(c Candidate) Saved {

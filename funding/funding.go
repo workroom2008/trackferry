@@ -28,6 +28,8 @@ type Goal struct {
 	At     float64 `json:"at"`
 	Title  string  `json:"title"`
 	Detail string  `json:"detail,omitempty"`
+	Was    float64 `json:"was,omitempty"` // the amount first promised, shown struck out, when the goal moved
+	Why    string  `json:"why,omitempty"` // why it moved
 }
 
 // Progress is the file as the owner writes it.
@@ -134,7 +136,8 @@ func Parse(b []byte) (Progress, error) {
 	}
 	last := 0.0
 	for i, g := range p.Goals {
-		if g.At <= last || g.At > 1e8 || g.Title == "" || utf8.RuneCountInString(g.Title) > 24 || utf8.RuneCountInString(g.Detail) > 80 {
+		if g.At <= last || g.At > 1e8 || g.Title == "" || utf8.RuneCountInString(g.Title) > 24 || utf8.RuneCountInString(g.Detail) > 80 ||
+			g.Was < 0 || g.Was > 1e8 || utf8.RuneCountInString(g.Why) > 80 {
 			return p, fmt.Errorf("第 %d 个目标不对：金额要从小到大，标题不能空", i+1)
 		}
 		last = g.At
@@ -147,7 +150,8 @@ func Builtin() Progress {
 	return Progress{
 		Goals: []Goal{
 			{At: 500, Title: "安卓 + Windows 原生端", Detail: "原生播放、通知栏和锁屏控制、后台不掉线；Windows 桌面端同步开工"},
-			{At: 1000, Title: "iOS + Mac 原生端", Detail: "原生播放、锁屏与灵动岛；Mac 桌面端同步开工"},
+			{At: 3000, Title: "iOS + Mac 原生端", Detail: "原生播放、锁屏与灵动岛；Mac 桌面端同步开工", Was: 1000,
+				Why: "原定 ¥1,000 是做安卓前拍脑袋定的。真做起来：苹果年费、测试真机、四端一起维护，咖啡和头发都在超支。只好厚着脸皮改一改，见谅～"},
 		},
 	}
 }

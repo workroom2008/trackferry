@@ -25,7 +25,20 @@ const tiers = [
 ] as const;
 const tierOf = (amount: number) => tiers.find((t) => amount >= t.at)!;
 const FOUNDERS = 50; // the first ones aboard keep a mark of their own
-const STEP = 48; // cards drawn at a time, so a long list stays light
+const PAGE_SIZE = 12; // cards per page on the wall, keeping long lists fast and browsable
+
+/** Build compact pagination items like [1, '…', 4, 5, 6, '…', 12]. */
+function pageWindow(current: number, total: number): Array<number | '…'> {
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+  const out: Array<number | '…'> = [1];
+  const left = Math.max(2, current - 1);
+  const right = Math.min(total - 1, current + 1);
+  if (left > 2) out.push('…');
+  for (let p = left; p <= right; p++) out.push(p);
+  if (right < total - 1) out.push('…');
+  out.push(total);
+  return out;
+}
 
 interface Mate extends Partner { rank: number; boarded: number; tier: (typeof tiers)[number] }
 
@@ -188,15 +201,15 @@ function Pass({ m, of, onClose }: { m: Mate; of: number; onClose: () => void }) 
 }
 
 /** 同路人: everyone who tipped, given the room they deserve. */
-export function Partners({ navigate }: { navigate: (p: Place) => void }) {
+export function Partners({ navigate, backLabel = '设置' }: { navigate: (p: Place) => void; backLabel?: string }) {
   const { f, failed } = useFunding();
   const [q, setQ] = useState('');
   const [by, setBy] = useState<'amount' | 'boarded'>('amount');
-  const [shown, setShown] = useState(STEP);
+  const [page, setPage] = useState(1);
   const [pick, setPick] = useState<Mate | null>(null);
   const [join, setJoin] = useState(false);
   const joinRef = useRef<HTMLDivElement>(null);
-  const more = useRef<HTMLLIElement>(null);
+  const wallHeadRef = useRef<HTMLDivElement>(null);
 
   const mates = useMemo<Mate[]>(() => {
     const list = f?.partners ?? [];
@@ -215,14 +228,19 @@ export function Partners({ navigate }: { navigate: (p: Place) => void }) {
     return list;
   }, [mates, q, by, top.length]);
 
-  useEffect(() => setShown(STEP), [q, by]);
-  useEffect(() => {
-    const el = more.current;
-    if (!el) return;
-    const io = new IntersectionObserver(([e]) => { if (e.isIntersecting) setShown((n) => n + STEP); }, { rootMargin: '600px' });
-    io.observe(el);
-    return () => io.disconnect();
-  }, [wall, shown]);
+  useEffect(() => setPage(1), [q, by]);
+  const totalPages = Math.max(1, Math.ceil(wall.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageItems = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return wall.slice(start, start + PAGE_SIZE);
+  }, [wall, safePage]);
+  const turnPage = (next: number) => {
+    const target = Math.max(1, Math.min(totalPages, next));
+    if (target === safePage) return;
+    setPage(target);
+    wallHeadRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   const back = () => navigate({ page: 'account' });
   return (
@@ -230,7 +248,7 @@ export function Partners({ navigate }: { navigate: (p: Place) => void }) {
       <div className="pt-sky" aria-hidden="true"><i /><i /><i /></div>
       <nav className="pt-top">
         <button type="button" className="pt-back glass" onClick={back}>
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 6l-6 6 6 6" /></svg>设置
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 6l-6 6 6 6" /></svg>{backLabel}
         </button>
         <a className="pt-claim glass" href="https://tfapi.iuio.de/claim" target="_blank" rel="noreferrer">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
@@ -279,7 +297,7 @@ export function Partners({ navigate }: { navigate: (p: Place) => void }) {
 
       {mates.length > top.length && (
         <section className="pt-sec" aria-label="全部同路人">
-          <div className="pt-wall-head">
+          <div className="pt-wall-head" ref={wallHeadRef}>
             <h2 className="pt-h"><span>光荣墙</span><small>{total} 位，一个不落</small></h2>
             <div className="pt-tools">
               {mates.length > 12 && (
@@ -295,9 +313,22 @@ export function Partners({ navigate }: { navigate: (p: Place) => void }) {
             </div>
           </div>
           <ul className="pt-wall">
-            {wall.slice(0, shown).map((m) => <Card key={m.id} m={m} onPick={setPick} />)}
-            {shown < wall.length && <li ref={more} className="pt-more" aria-hidden="true" />}
+            {pageItems.map((m) => <Card key={m.id} m={m} onPick={setPick} />)}
           </ul>
+          {totalPages > 1 && (
+            <nav className="pt-pager" aria-label="光荣墙分页">
+              <button type="button" className="pt-page-step" disabled={safePage <= 1} onClick={() => turnPage(safePage - 1)}>上一页</button>
+              <div className="pt-page-nums">
+                {pageWindow(safePage, totalPages).map((item, idx) =>
+                  item === '…'
+                    ? <span key={`gap-${idx}`} className="pt-page-gap" aria-hidden="true">…</span>
+                    : <button key={item} type="button" className="num" aria-current={item === safePage ? 'page' : undefined} onClick={() => turnPage(item)}>{item}</button>,
+                )}
+              </div>
+              <span className="pt-page-summary num">{safePage} / {totalPages}</span>
+              <button type="button" className="pt-page-step" disabled={safePage >= totalPages} onClick={() => turnPage(safePage + 1)}>下一页</button>
+            </nav>
+          )}
           {q && wall.length === 0 && <p className="pt-empty">没找到「{q}」。名字可能打了码，试试留言里的字。</p>}
           {total > mates.length && <p className="pt-note">另有 {total - mates.length} 位没有出现在名单上，心意一样记着。</p>}
         </section>

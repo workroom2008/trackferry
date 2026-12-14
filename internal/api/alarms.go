@@ -14,10 +14,12 @@ import (
 
 type alarmView struct {
 	store.Alarm
-	DeviceName string              `json:"device_name"`
-	Next       []alarm.PreviewItem `json:"next"`
-	CalWarn    string              `json:"calendar_warning,omitempty"`
-	Active     *alarm.ActiveState  `json:"active,omitempty"`
+	DeviceName    string              `json:"device_name"`
+	Next          []alarm.PreviewItem `json:"next"`
+	CalWarn       string              `json:"calendar_warning,omitempty"`
+	Active        *alarm.ActiveState  `json:"active,omitempty"`
+	CanEdit       bool                `json:"can_edit"`
+	CreatedByName string              `json:"created_by_name,omitempty"`
 }
 
 func (s *Server) alarmsList(w http.ResponseWriter, r *http.Request) {
@@ -36,12 +38,34 @@ func (s *Server) alarmsList(w http.ResponseWriter, r *http.Request) {
 	for _, d := range devs {
 		devName[d.DeviceID] = firstNonEmpty(d.Alias, d.Name)
 	}
+	userName := map[int64]string{}
+	if users, err := s.Store.ListUsers(ctx); err == nil {
+		for _, u := range users {
+			userName[u.ID] = firstNonEmpty(u.DisplayName, u.Username)
+		}
+	}
+	p := principalOrFamily(ctx)
+	grantSet := map[string]bool{}
+	if !p.IsAdmin() && p.Kind == PrincipalUser && p.UserID > 0 {
+		if gdevs, err := s.Store.AlarmGrantDevices(ctx, p.UserID); err == nil {
+			for _, id := range gdevs {
+				grantSet[id] = true
+			}
+		}
+	}
 	active := s.Alarms.Active()
 	now := time.Now()
 	out := make([]alarmView, 0, len(list))
 	for _, a := range list {
 		next, warn := s.Alarms.Calendar.PreviewNext(now, a.Hour, a.Minute, a.RepeatKind, a.WeekdaysMask, 3)
-		v := alarmView{Alarm: a, DeviceName: devName[a.DeviceID], Next: next, CalWarn: warn}
+		v := alarmView{
+			Alarm:         a,
+			DeviceName:    devName[a.DeviceID],
+			Next:          next,
+			CalWarn:       warn,
+			CanEdit:       p.IsAdmin() || grantSet[a.DeviceID],
+			CreatedByName: userName[a.CreatedBy],
+		}
 		if st, ok := active[a.ID]; ok {
 			cp := st
 			v.Active = &cp
@@ -165,9 +189,22 @@ func (s *Server) alarmCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	p := principalOrFamily(r.Context())
+	allowed, err := s.canManageAlarm(r.Context(), p, in.DeviceID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if !allowed {
+		writeError(w, http.StatusForbidden, "forbidden", "这台音箱没有授权给你管理闹钟")
+		return
+	}
 	if _, err := s.Store.Device(r.Context(), in.DeviceID); err != nil {
 		writeError(w, http.StatusNotFound, "no_device", "目标音箱不存在")
 		return
+	}
+	if p.UserID > 0 {
+		in.CreatedBy = p.UserID
 	}
 	created, err := s.Store.CreateAlarm(r.Context(), in, time.Now())
 	if err != nil {
@@ -192,6 +229,26 @@ func (s *Server) alarmUpdate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	existing, err := s.Store.Alarm(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "no_alarm", "找不到这个闹钟")
+		return
+	}
+	p := principalOrFamily(r.Context())
+	okOld, err := s.canManageAlarm(r.Context(), p, existing.DeviceID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	okNew, err := s.canManageAlarm(r.Context(), p, in.DeviceID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if !okOld || !okNew {
+		writeError(w, http.StatusForbidden, "forbidden", "这台音箱没有授权给你管理闹钟")
+		return
+	}
 	if _, err := s.Store.Device(r.Context(), in.DeviceID); err != nil {
 		writeError(w, http.StatusNotFound, "no_device", "目标音箱不存在")
 		return
@@ -214,6 +271,20 @@ func (s *Server) alarmDelete(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeError(w, http.StatusBadRequest, "bad_id", "闹钟编号不对")
+		return
+	}
+	existing, err := s.Store.Alarm(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "no_alarm", "找不到这个闹钟")
+		return
+	}
+	allowed, err := s.canManageAlarm(r.Context(), principalOrFamily(r.Context()), existing.DeviceID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if !allowed {
+		writeError(w, http.StatusForbidden, "forbidden", "这台音箱没有授权给你管理闹钟")
 		return
 	}
 	s.Alarms.Stop(r.Context(), id)
@@ -251,6 +322,20 @@ func (s *Server) alarmTest(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeError(w, http.StatusBadRequest, "bad_id", "闹钟编号不对")
+		return
+	}
+	existing, err := s.Store.Alarm(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "no_alarm", "找不到这个闹钟")
+		return
+	}
+	allowed, err := s.canManageAlarm(r.Context(), principalOrFamily(r.Context()), existing.DeviceID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if !allowed {
+		writeError(w, http.StatusForbidden, "forbidden", "这台音箱没有授权给你管理闹钟")
 		return
 	}
 	if err := s.Alarms.Test(r.Context(), id); err != nil {

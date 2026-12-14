@@ -61,7 +61,7 @@ type Checker struct {
 	asking chan struct{}
 
 	installing bool
-	tv         *tvApps // nil: no television app is handed out
+	apps       *clientApps
 	proxy      atomic.Pointer[url.URL]
 	proxyPath  string
 }
@@ -114,13 +114,21 @@ var errNone = errors.New("还没有发布过版本")
 
 // Check asks now. Asking again within a minute returns the last answer.
 func (c *Checker) Check(ctx context.Context) Status {
+	return c.check(ctx, false)
+}
+
+func (c *Checker) CheckNow(ctx context.Context) Status {
+	return c.check(ctx, true)
+}
+
+func (c *Checker) check(ctx context.Context, force bool) Status {
 	select {
 	case c.asking <- struct{}{}:
 	case <-ctx.Done():
 		return c.Status()
 	}
 	defer func() { <-c.asking }()
-	if st := c.Status(); time.Since(time.UnixMilli(st.CheckedMS)) < time.Minute {
+	if st := c.Status(); !force && time.Since(time.UnixMilli(st.CheckedMS)) < time.Minute {
 		return st
 	}
 	rel, err := c.latest(ctx)

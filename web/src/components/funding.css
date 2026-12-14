@@ -90,6 +90,10 @@
 .fund-goals li:hover { transform: translateY(-2px); box-shadow: inset 0 0 0 1px rgb(var(--ink-rgb) / .26); }
 .fund-step { grid-row: 1 / 3; font-size: 13px; color: var(--ink3); padding-top: 3px; }
 .fund-goals b { font-size: 17px; } .fund-goals p { margin: 4px 0 0; color: var(--ink3); font-size: 13px; line-height: 1.6; }
+.fund-dock b s { font-size: 12px; font-weight: 600; opacity: .55; text-decoration-thickness: 1.5px; }
+/* 改过的目标：划掉的原金额打头，后面一句为什么，像在便签上改的 */
+.fund-goals .fund-moved { margin-top: 10px; padding: 8px 10px; border-radius: 10px; background: rgb(var(--ink-rgb) / .04); font-size: 12.5px; }
+.fund-moved s { margin-right: 8px; color: var(--ink2); font-weight: 700; text-decoration-color: var(--fund-gold); text-decoration-thickness: 2px; }
 .fund-goals em { grid-column: 2; justify-self: start; align-self: end; white-space: nowrap; margin-top: 8px; padding: 3px 10px; border-radius: 99px; font-style: normal; font-size: 12px; color: var(--ink2); background: rgb(var(--ink-rgb) / .06); }
 .fund-goals li[data-state='next'] { background: linear-gradient(135deg, rgb(var(--stone-rgb) / .10), rgb(var(--teal-rgb) / .05)); box-shadow: inset 0 0 0 1px rgb(var(--stone-rgb) / .38); }
 .fund-goals li[data-state='next'] em { color: var(--ink-on-stone); background: var(--fund-gold); font-weight: 600; }

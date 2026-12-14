@@ -1,6 +1,7 @@
 import type { Place } from '../nav';
 import { useBackdrop } from '../stage/Stage';
 import { ThemeButton } from '../components/ThemeButton';
+import { useSession } from '../session';
 
 const rows: { page: 'speakers' | 'tv' | 'say' | 'flow' | 'account'; label: string; note: string; icon: string }[] = [
   { page: 'speakers', label: '音箱', note: '接管、音量、压住小爱的方式', icon: 'M7 3.5h10a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2zM12 10.5a3.4 3.4 0 1 1 0 6.8 3.4 3.4 0 0 1 0-6.8zM12 7h.01' },
@@ -13,6 +14,13 @@ const rows: { page: 'speakers' | 'tv' | 'say' | 'flow' | 'account'; label: strin
 /** What is wanted less often on a phone. */
 export function More({ navigate, dot }: { navigate: (p: Place) => void; dot: boolean }) {
   useBackdrop();
+  const { canSettings, canManageAnyAlarm } = useSession();
+  const visible = rows.filter((r) => {
+    if (canSettings) return true;
+    if (r.page === 'tv' || r.page === 'flow') return false;
+    if (r.page === 'speakers' && !canManageAnyAlarm) return false;
+    return true;
+  });
   return (
     <div className="more-page">
       <div className="more-head">
@@ -20,10 +28,10 @@ export function More({ navigate, dot }: { navigate: (p: Place) => void; dot: boo
         <ThemeButton variant="pill" />
       </div>
       <ul>
-        {rows.map((r) => (
+        {visible.map((r) => (
           <li key={r.page}><a href={`#/${r.page}`} onClick={(e) => { e.preventDefault(); navigate({ page: r.page }); }}>
             <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={r.icon} /></svg>
-            <span><b>{r.label}{r.page === 'account' && dot && <i className="dot" aria-label="需要处理" />}</b><small>{r.note}</small></span>
+            <span><b>{r.page === 'speakers' && !canSettings ? '音乐闹钟' : r.label}{r.page === 'account' && dot && <i className="dot" aria-label="需要处理" />}</b><small>{r.page === 'speakers' && !canSettings ? '管理授权音箱的音乐闹钟' : r.page === 'account' && !canSettings ? '这台设备、我的账号、音质、关于' : r.note}</small></span>
             <svg viewBox="0 0 8 14" width="8" height="14" aria-hidden="true"><path d="M1 1l6 6-6 6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
           </a></li>
         ))}

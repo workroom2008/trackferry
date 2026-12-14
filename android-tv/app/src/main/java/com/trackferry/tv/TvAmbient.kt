@@ -220,7 +220,7 @@ internal fun PillButton(label: String, glyph: TvGlyph? = null, modifier: Modifie
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(50)
     var focused by remember { mutableStateOf(false) }
     androidx.tv.material3.Surface(onClick = onClick, enabled = enabled,
-        modifier = modifier.height(if (short) 40.dp else 50.dp).onFocusChanged { focused = it.isFocused }
+        modifier = modifier.tapToClick(enabled = enabled, onClick = onClick).height(if (short) 40.dp else 50.dp).onFocusChanged { focused = it.isFocused }
             .then(if (!primary && !focused) Modifier.border(1.dp, Color.White.copy(alpha = .16f), shape) else Modifier),
         shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(shape),
         colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(

@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { api, ApiError, type Account as AccountT, type LinkResult, type UpdateStatus } from '../api';
+import { useCallback, useEffect, useState } from 'react';
+import { api, ApiError, type Account as AccountT, type Device, type LinkResult, type UpdateStatus } from '../api';
+import { useSession } from '../session';
+import { ADMIN_SETTING_GROUPS, visibleSettingGroups } from '../permissions';
 import { Notice } from '../components/Notice';
 import { FeiniuCard } from '../components/Feiniu';
 import { FolderCard } from '../components/Folder';
@@ -9,7 +11,11 @@ import { LibraryServerCard } from '../components/LibraryServer';
 import { HomeAssistant } from '../components/HomeAssistant';
 import { HooksCard } from '../components/Hooks';
 import { BackupCard, LogsCard } from '../components/OpsCards';
-import { LockIcon, openSetting, Setting, SettingGroup, type Light } from '../components/Setting';
+import { MyAccountCard } from '../components/MyAccount';
+import { FamilyMembersCard } from '../components/FamilyMembers';
+import { AlarmsPanel } from '../components/Alarms';
+import { openSetting, Setting, SettingGroup, type Light } from '../components/Setting';
+import { ModeRow, ModeSheet, type ModeActions } from './Experience';
 import { SourceIcon } from '../components/SourceIcon';
 import { useInstall } from '../pwa';
 import { Signature } from '../components/Signature';
@@ -36,28 +42,30 @@ import qrWX from '../assets/brand/qr-wx.webp';
 import './settings.css';
 
 // 设置分成几组，侧栏和正文一一对应。卡片默认收起，只露一行要点。
-const groups = [
-  ['曲库', [['feiniu', '飞牛音乐'], ['navidrome', 'Navidrome'], ['jellyfin', 'Jellyfin'], ['emby', 'Emby'], ['folder', '音乐文件夹'], ['order', '来源顺序'], ['lists', '收藏和歌单']]],
-  ['播放', [['quality', '音质']]],
-  ['小爱音箱', [['xiaomi', '小米账号'], ['address', '取歌地址'], ['listen', '听歌识别'], ['playing', '连续播放']]],
-  ['找歌', [['sources', '在线音源'], ['servers', 'Subsonic 服务器'], ['acquire', '转存'], ['comments', '歌曲热评']]],
-  ['设备与安全', [['storage', '缓存与空间'], ['me', '这台设备'], ['home', 'Home Assistant'], ['hooks', '事件推送'], ['logs', '运行日志'], ['backup', '备份与恢复'], ['password', '管理密码']]],
-  ['', [['about', '关于']]],
-] as const;
-const parts = groups.flatMap(([, ps]) => [...ps] as (readonly [string, string])[]) as unknown as readonly (typeof groups[number][1][number])[];
-type Part = (typeof parts)[number][0];
+const allGroups = ADMIN_SETTING_GROUPS;
+const parts = [...allGroups.flatMap(([, ps]) => [...ps]), ['alarms', '音乐闹钟'] as const];
+type Part = string;
 const libKeys = ['feiniu', 'navidrome', 'jellyfin', 'emby', 'folder'] as const;
 type LibSource = (typeof libKeys)[number];
 type LibKey = LibSource | 'order';
+// 哪些曲库没启用要等几个接口都回来才知道；记下上次的结果，弱网下首屏就按它折好，不再先全列出来再收起
+const LIBS_SEEN = 'tf-settings-libs';
+const seenLibs = (): Partial<Record<LibKey, Light>> => { try { return JSON.parse(localStorage.getItem(LIBS_SEEN) || '{}') ?? {}; } catch { return {}; } };
 
-export function Account({ account, build, startScanning, onChanged, onLogout }: {
+export function Account({ account, devices = [], build, startScanning, onChanged, onLogout, modeActions }: {
+  modeActions: ModeActions;
   account: AccountT;
+  devices?: Device[];
   build: { version: string; commit: string };
   startScanning: boolean;
   onChanged: () => Promise<void>;
   onLogout: () => void;
 }) {
   useBackdrop();
+  const { canSettings, canManageAnyAlarm, session } = useSession();
+  const [modeOpen, setModeOpen] = useState(false);
+  const groups = visibleSettingGroups(canSettings, canManageAnyAlarm, session?.experience?.can_change_mode);
+  const [alarmCreateTick, setAlarmCreateTick] = useState(0);
   const [scanning, setScanning] = useState(startScanning);
   const [linkedNow, setLinkedNow] = useState<LinkResult | null>(null);
   const [confirmUnlink, setConfirmUnlink] = useState(false);
@@ -101,8 +109,13 @@ export function Account({ account, build, startScanning, onChanged, onLogout }: 
   const hooksLight = useCallback((l: Light) => setLights((x) => ({ ...x, hooks: l === 'off' ? undefined : l })), []);
   const aboutLight = useCallback((l: Light | null) => setLights((x) => ({ ...x, about: l ?? undefined })), []);
   const [more, setMore] = useState(false);
-  const [libs, setLibs] = useState<Partial<Record<LibKey, Light>>>({});
+  const [live, setLibs] = useState<Partial<Record<LibKey, Light>>>({});
+  const [seen] = useState(seenLibs);
+  const libs: Partial<Record<LibKey, Light>> = { ...seen, ...live };
   const reported = libKeys.every((k) => libs[k]);
+  const libsKey = JSON.stringify(libs);
+  const settled = libKeys.every((k) => live[k]) && live.order !== undefined;
+  useEffect(() => { if (settled) { try { localStorage.setItem(LIBS_SEEN, JSON.stringify(live)); } catch { /* 存不下就下次再全列 */ } } }, [settled, live]);
   const anyOn = libKeys.some((k) => libs[k] && libs[k] !== 'off');
   const folded = reported && anyOn ? libKeys.filter((k) => libs[k] === 'off') : [];
   const isFolded = (k: string) => folded.some((key) => key === k);
@@ -118,21 +131,21 @@ export function Account({ account, build, startScanning, onChanged, onLogout }: 
     lists: <ListsSettings />,
   };
   const mine: Light = !account.linked ? 'warn' : account.relink_required ? 'bad' : 'ok';
-  const [at, setAt] = useState<Part>('feiniu');
+  const [at, setAt] = useState<Part>(canSettings ? 'feiniu' : session?.experience?.can_change_mode ? 'experience' : 'quality');
   useEffect(() => {
     const f = () => {
       const tops = parts.flatMap(([p]) => {
         const element = document.getElementById(`set-${p}`);
         return element?.offsetParent ? [[p, element.getBoundingClientRect().top] as const] : [];
       }).sort((a, b) => a[1] - b[1]);
-      const first = tops[0]?.[0] ?? 'feiniu';
+      const first = tops[0]?.[0] ?? (canSettings ? 'feiniu' : 'quality');
       const end = innerHeight + scrollY >= document.documentElement.scrollHeight - 4 && scrollY > 0;
       setAt(end ? 'about' : (tops.filter(([, y]) => y < innerHeight * .35).at(-1)?.[0] ?? first));
     };
     f();
     addEventListener('scroll', f, { passive: true });
     return () => removeEventListener('scroll', f);
-  }, [libs, more]);
+  }, [libsKey, more, canSettings]);
   const go = (p: Part) => { openSetting(p); requestAnimationFrame(() => document.getElementById(`set-${p}`)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })); };
 
   const explanation = linkedNow?.sync ? explainSync(linkedNow.sync) : null;
@@ -145,13 +158,14 @@ export function Account({ account, build, startScanning, onChanged, onLogout }: 
         {groups.map(([g, ps]) => (
           <div key={g || 'end'} className="st-nav-group">
             {g && <small>{g}</small>}
-            {ps.filter(([p]) => !hide(p)).map(([p, name]) => { const l = p === 'xiaomi' ? mine : lights[p as Part]; return <button key={p} type="button" aria-current={at === p || undefined} onClick={() => go(p)}>{name}{l && <i className={l} />}</button>; })}
+            {ps.filter(([p]) => !canSettings || !hide(p)).map(([p, name]) => { const l = p === 'xiaomi' ? mine : lights[p as Part]; return <button key={p} type="button" aria-current={at === p || undefined} onClick={() => go(p as Part)}>{name}{l && <i className={l} />}</button>; })}
           </div>
         ))}
       </nav>
       <div className="st-list">
       {explanation && <Notice tone={explanation.tone} title={`已关联新的登录，${explanation.title}`}>{explanation.body && <p>{explanation.body}</p>}</Notice>}
 
+      {canSettings && (
       <SettingGroup title="曲库">
       {libraryItems.map((key) => key === 'more' ? folded.length > 0 && (
         <button key={key} type="button" className="lib-more" aria-expanded={more} onClick={() => setMore((open) => !open)}>
@@ -160,11 +174,17 @@ export function Account({ account, build, startScanning, onChanged, onLogout }: 
         </button>
       ) : <div key={key} className="lib-slot" hidden={hide(key)}>{libraryCards[key]}</div>)}
       </SettingGroup>
+      )}
 
       <SettingGroup title="播放">
+      {session?.experience?.can_change_mode && <>
+        <ModeRow onClick={() => setModeOpen(true)} />
+        {modeOpen && <ModeSheet session={session} {...modeActions} close={() => setModeOpen(false)} />}
+      </>}
       <QualityCard />
       </SettingGroup>
 
+      {canSettings && (
       <SettingGroup title="小爱音箱">
 
       <Setting id="xiaomi" force={scanning} icon={<SourceIcon name="xiaomi" />} title="小米账号" light={mine} state={account.linked ? (account.relink_required ? '登录已失效' : '已关联') : '未关联'}
@@ -198,23 +218,41 @@ export function Account({ account, build, startScanning, onChanged, onLogout }: 
       <Listening />
       <Playing />
       </SettingGroup>
+      )}
 
+      {canSettings && (
       <SettingGroup title="找歌">
       <Sources onLight={sourceLight} />
       <ServersCard onLight={serverLight} />
       <AcquireCard onLight={acquireLight} />
       <CommentsCard />
       </SettingGroup>
+      )}
 
       <SettingGroup title="设备与安全">
-      <StorageCard onLight={storageLight} />
+      {canSettings && <StorageCard onLight={storageLight} />}
       <ThisDevice />
-      <HomeAssistant onLight={homeLight} />
-      <HooksCard onLight={hooksLight} />
-      <LogsCard />
-      <BackupCard onChanged={onChanged} />
-      <PasswordCard onLogout={onLogout} />
+      {canSettings && <FamilyMembersCard devices={devices} />}
+      {canSettings && <HomeAssistant onLight={homeLight} />}
+      {canSettings && <HooksCard onLight={hooksLight} />}
+      {canSettings && <LogsCard />}
+      {canSettings && <BackupCard onChanged={onChanged} />}
+      <MyAccountCard onLogout={onLogout} />
       </SettingGroup>
+
+      {!canSettings && canManageAnyAlarm && (
+        <SettingGroup title="闹钟">
+          <Setting
+            id="alarms"
+            icon={<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="7.5" /><path d="M12 9.5v3.8l2.5 1.5M5 4.5 2.8 6.7M19 4.5l2.2 2.2" /></svg>}
+            title="音乐闹钟"
+            says="管理已授权给你的音箱上的闹钟"
+            actions={<button type="button" className="btn btn-primary" onClick={() => setAlarmCreateTick((n) => n + 1)}>新建闹钟</button>}
+          >
+            <AlarmsPanel devices={devices} createTick={alarmCreateTick} />
+          </Setting>
+        </SettingGroup>
+      )}
 
       <About build={build} onLight={aboutLight} />
       </div>
@@ -223,53 +261,14 @@ export function Account({ account, build, startScanning, onChanged, onLogout }: 
   );
 }
 
-function PasswordCard({ onLogout }: { onLogout: () => void }) {
-  const [open, setOpen] = useState(false);
-  const [cur, setCur] = useState('');
-  const [next, setNext] = useState('');
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setMsg(null);
-    try {
-      await api.changePassword(cur, next);
-      setMsg({ ok: true, text: '已修改。其他浏览器已退出登录。' });
-      setCur('');
-      setNext('');
-      setOpen(false);
-    } catch (err) {
-      setMsg({ ok: false, text: (err as ApiError).message });
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Setting id="password" icon={<LockIcon />} title="管理密码" says="修改后其他浏览器会退出登录"
-      actions={<>{!open && <button className="btn" onClick={() => setOpen(true)}>修改密码</button>}<button className="btn btn-quiet" onClick={onLogout}>退出登录</button></>}>
-      {msg && <p className={msg.ok ? 'ok-text' : 'field-error'}>{msg.text}</p>}
-      {open && (
-        <form className="pw-form" onSubmit={submit}>
-          <label className="field"><span>当前密码</span><input type="password" value={cur} onChange={(e) => setCur(e.target.value)} autoComplete="current-password" required /></label>
-          <label className="field"><span>新密码（至少 8 位）</span><input type="password" value={next} onChange={(e) => setNext(e.target.value)} autoComplete="new-password" minLength={8} required /></label>
-          <div className="card-actions">
-            <button className="btn btn-primary" disabled={busy}>{busy ? '正在保存…' : '保存'}</button>
-            <button type="button" className="btn btn-quiet" onClick={() => setOpen(false)}>取消</button>
-          </div>
-        </form>
-      )}
-    </Setting>
-  );
-}
-
-function About({ build, onLight }: { build: { version: string; commit: string }; onLight: (l: Light | null) => void }) {
+export function About({ build, onLight }: { build: { version: string; commit: string }; onLight?: (l: Light | null) => void }) {
   const install = useInstall();
+  const { canSettings } = useSession(); // 检查和安装更新只有管理员能做，成员不发这个请求
   const [up, setUp] = useState<UpdateStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { api.update().then(setUp).catch(() => {}); }, []);
-  useEffect(() => { onLight(up?.newer ? 'warn' : null); }, [up?.newer, onLight]);
+  useEffect(() => { if (canSettings) api.update().then(setUp).catch(() => {}); }, [canSettings]);
+  useEffect(() => { onLight?.(up?.newer ? 'warn' : null); }, [up?.newer, onLight]);
   const check = async () => {
     setBusy(true);
     setError(null);
@@ -286,10 +285,10 @@ function About({ build, onLight }: { build: { version: string; commit: string };
           {up?.failed && !up.newer && <small className="field-error">{up.failed} 没能启动，已退回</small>}
         </div>
         {install && <button className="btn" onClick={install}>装到桌面</button>}
-        <button className="btn" onClick={check} disabled={busy}>{busy ? <><span className="spinner spinner-tiny" />正在检查</> : '检查更新'}</button>
+        {canSettings && <button className="btn" onClick={check} disabled={busy}>{busy ? <><span className="spinner spinner-tiny" />正在检查</> : '检查更新'}</button>}
       </div>
       {error && <p className="field-error st-body">{error}</p>}
-      {up && <UpdateProxy saved={up.proxy ?? ''} onStatus={setUp} />}
+      {up && <div id="update-proxy"><UpdateProxy saved={up.proxy ?? ''} onStatus={setUp} /></div>}
       {up?.newer && (
         <div className="st-body st-update">
           <h3><b className="num">{up.latest}</b>{up.published && <small>{new Date(up.published).toLocaleDateString('zh-CN')}发布</small>}{up.url && <a href={up.url} target="_blank" rel="noreferrer">更新说明</a>}</h3>

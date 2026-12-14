@@ -147,8 +147,8 @@ svg{font-family:'PingFang SC','HarmonyOS Sans SC','Microsoft YaHei','Noto Sans S
 	// Words.
 	f(`<path d="M64 62h22" stroke="#f4c95d" stroke-width="2"/><text x="96" y="67" fill="#f4c95d" font-size="16" letter-spacing="3">下一程 · 原生客户端</text>`)
 	f(`<use href="#updated" xlink:href="#updated" x="%d" y="67" text-anchor="end" fill="#f6f3ec" fill-opacity=".42" font-size="15"/>`, w-64)
-	f(`<text x="64" y="122" fill="#f6f3ec" font-size="38" font-weight="700">功能基本齐了，接下来把它渡进手机里。</text>`)
-	f(`<text x="64" y="162" fill="#f6f3ec" fill-opacity=".62" font-size="18">现在的安卓是网页套壳，iOS 靠 PWA，能用，但都差一口气。按赞赏开工：攒到哪一档，就开哪一端。</text>`)
+	f(`<text x="64" y="122" fill="#f6f3ec" font-size="38" font-weight="700">安卓和 Windows 已经上船，下一站 iOS 与 Mac。</text>`)
+	f(`<text x="64" y="162" fill="#f6f3ec" fill-opacity=".62" font-size="18">第一档攒满了，两个原生端已经做出来，正在公测。iOS 和 Mac 接着按赞赏开工。</text>`)
 	f(`<use class="num" href="#raised" xlink:href="#raised" x="60" y="252" fill="url(#num)" font-size="84" font-weight="800" letter-spacing="-2"/>`)
 	f(`<use href="#backers" xlink:href="#backers" x="64" y="290" fill="#f6f3ec" fill-opacity=".55" font-size="18"/>`)
 	for i, g := range p.Goals {

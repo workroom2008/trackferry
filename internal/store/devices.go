@@ -107,6 +107,9 @@ func (s *Store) SyncDevices(ctx context.Context, found []DiscoveredDevice, now t
 		if _, err := tx.ExecContext(ctx, "UPDATE devices SET in_account = 0 WHERE device_id = ?", id); err != nil {
 			return res, err
 		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM alarm_grants WHERE device_id = ?", id); err != nil {
+			return res, err
+		}
 	}
 	res.Missing = len(gone)
 	return res, tx.Commit()

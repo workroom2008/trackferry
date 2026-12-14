@@ -102,8 +102,8 @@ export function Funding({ crew }: { crew: ReactNode }) {
       {!failed && <>
       <div className="fund-head">
         <span className="fund-kicker">下一程 · 原生客户端</span>
-        <h3>功能基本齐了，<br />接下来把它渡进手机里。</h3>
-        <p>现在的安卓是网页套壳，iOS 靠 PWA，能用，但都差一口气。原生端工作量很大，按赞赏开工：攒到哪一档，就开哪一端。</p>
+        <h3>安卓和 Windows 已经上船，<br />下一站：iOS 与 Mac。</h3>
+        <p>第一档攒满了，谢谢每一位同路人。安卓和 Windows 原生端已经做出来，正在公测；iOS 和 Mac 接着按赞赏开工，攒到就开。</p>
       </div>
 
       <div className="fund-sum">
@@ -134,7 +134,7 @@ export function Funding({ crew }: { crew: ReactNode }) {
           return (
             <span key={g.at} className="fund-dock" data-reached={reached || undefined} data-next={(!reached && g === next) || undefined} style={{ left: `${(g.at / top) * 100}%` }}>
               <span className="fund-badge">{reached ? <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg> : devices[i % devices.length]}</span>
-              <b className="num">{yuan(g.at)}</b>
+              <b className="num">{g.was ? <><s>{yuan(g.was)}</s> </> : null}{yuan(g.at)}</b>
               <small>{g.title}</small>
             </span>
           );
@@ -151,6 +151,7 @@ export function Funding({ crew }: { crew: ReactNode }) {
               <div>
                 <b>{g.title}</b>
                 {g.detail && <p>{g.detail}</p>}
+                {g.was ? <p className="fund-moved"><s className="num">{yuan(g.was)}</s>{g.why && <span>{g.why}</span>}</p> : null}
               </div>
               <em>{reached ? '已解锁' : doing && f ? `还差 ${yuan(g.at - f.raised)}` : `${yuan(g.at)} 开启`}</em>
             </li>

@@ -52,11 +52,9 @@ func (s *Server) logsStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "当前未启用日志流")
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		writeError(w, http.StatusInternalServerError, "no_flush", "不支持流式响应")
-		return
-	}
+	// 外层的状态记录器只提供 Unwrap，直接断言 http.Flusher 会失败。
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -64,8 +62,15 @@ func (s *Server) logsStream(w http.ResponseWriter, r *http.Request) {
 	ch, unsub := s.LogRing.Subscribe()
 	defer unsub()
 
-	_, _ = fmt.Fprint(w, ": connected\n\n")
-	flusher.Flush()
+	// 每次写之前顺延期限，否则会被服务器的 30 秒写超时掐断。
+	send := func(format string, args ...any) bool {
+		_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		_, err := fmt.Fprintf(w, format, args...)
+		return err == nil && rc.Flush() == nil
+	}
+	if !send(": connected\n\n") {
+		return
+	}
 
 	ping := time.NewTicker(25 * time.Second)
 	defer ping.Stop()
@@ -82,11 +87,13 @@ func (s *Server) logsStream(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				continue
 			}
-			_, _ = fmt.Fprintf(w, "event: log\ndata: %s\n\n", b)
-			flusher.Flush()
+			if !send("event: log\ndata: %s\n\n", b) {
+				return
+			}
 		case <-ping.C:
-			_, _ = fmt.Fprint(w, ": ping\n\n")
-			flusher.Flush()
+			if !send(": ping\n\n") {
+				return
+			}
 		}
 	}
 }

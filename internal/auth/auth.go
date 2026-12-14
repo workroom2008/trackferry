@@ -75,14 +75,23 @@ func SetupCodeMatches(want, got string) bool {
 	return len(w) >= 8 && subtle.ConstantTimeCompare(w, g) == 1
 }
 
-// Limiter slows password guessing: after 5 failures within 15 minutes a client waits.
+// Limiter slows password guessing: after max failures (default 5) within 15 minutes a client waits.
 type Limiter struct {
 	mu   sync.Mutex
+	max  int
 	hits map[string][]time.Time
 }
 
-// NewLimiter returns an empty Limiter.
-func NewLimiter() *Limiter { return &Limiter{hits: map[string][]time.Time{}} }
+// NewLimiter returns an empty Limiter with the default limit (5).
+func NewLimiter() *Limiter { return NewLimiterWith(limitCount) }
+
+// NewLimiterWith returns an empty Limiter with a custom failure limit.
+func NewLimiterWith(max int) *Limiter {
+	if max <= 0 {
+		max = limitCount
+	}
+	return &Limiter{max: max, hits: map[string][]time.Time{}}
+}
 
 const (
 	limitWindow = 15 * time.Minute
@@ -108,8 +117,12 @@ func (l *Limiter) recent(key string, now time.Time) []time.Time {
 func (l *Limiter) Allow(key string, now time.Time) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	limit := l.max
+	if limit <= 0 {
+		limit = limitCount
+	}
 	r := l.recent(key, now)
-	if len(r) < limitCount {
+	if len(r) < limit {
 		return true, 0
 	}
 	return false, limitWindow - now.Sub(r[0])

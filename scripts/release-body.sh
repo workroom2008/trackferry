@@ -38,6 +38,9 @@ cat <<EOF
 </p>
 <p align="center">小爱点歌，飞牛曲库优先。选你的设备，点一下就下载。</p>
 
+> [!WARNING]
+> **这一版是 Beta。** 安卓和 Windows 原生端、家庭多用户都是第一次和大家见面，还需要多轮验证和迭代，**不保证稳定使用**。图稳的朋友可以先等等下一版；愿意尝鲜的，碰到问题欢迎提 Issue 或在群里说，越详细修得越快。升级前建议先备份数据目录。
+
 <table>
 <tr>
 <th width="22%">设备</th><th>下载</th><th width="34%">怎么选</th>
@@ -56,8 +59,13 @@ $(button "飞牛 ARM" "下载" 1F6FEB linux "trackferry-$v-fnos-arm.fpk")</td>
 </tr>
 <tr>
 <td>📱 <b>安卓手机</b></td>
-<td>$(button "安卓手机" "下载 APK" 3DDC84 android "trackferry-app-$v-arm64.apk")</td>
-<td>近几年的安卓手机都能装。iPhone 不用装，Safari 打开网页后“添加到主屏幕”。</td>
+<td>$(button "安卓原生版" "下载 APK" 3DDC84 android "trackferry-android-$v.apk")</td>
+<td>Android 8.0 及以上，支持覆盖安装旧版并保留服务端地址。iPhone 可在 Safari 中添加网页到主屏幕。</td>
+</tr>
+<tr>
+<td>🖥️ <b>Windows</b></td>
+<td>$(button "Windows x64" "下载安装包" 2678C9 windows "trackferry-windows-$v-x64-setup.exe")</td>
+<td>按当前用户安装。首次安装若出现「已保护你的电脑」，核对来源后点「更多信息」→「仍要运行」。</td>
 </tr>
 <tr>
 <td>📺 <b>电视 / 盒子</b></td>
@@ -81,7 +89,7 @@ $(button "电视 32 位" "下载 APK" 6E7681 android "trackferry-tv-$v-android-a
 | Linux ARM64 | [trackferry-$v-linux-arm64]($dl/trackferry-$v-linux-arm64) |
 | Linux ARMv7 | [trackferry-$v-linux-armv7]($dl/trackferry-$v-linux-armv7) |
 
-每个文件旁边的 \`.sig\` 是发布签名。服务器自更新、电视应用自动更新都会先核对签名，对不上就不装；手动下载的不用管它。
+每个安装包旁边的 \`.sig\` 是发布签名。服务端和原生客户端在线更新时会核对签名。
 
 </details>
 
