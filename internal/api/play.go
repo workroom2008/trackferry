@@ -403,6 +403,87 @@ func (s *Server) playing(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, takeover.LoadPrefs(r.Context(), s.Store))
 }
 
+type mp3SpeakerInfo struct {
+	DeviceID string `json:"device_id"`
+	Name     string `json:"name"`
+}
+
+type voiceFormatOut struct {
+	library.FormatPrefs
+	MP3Speakers []mp3SpeakerInfo `json:"mp3_speakers"`
+}
+
+func (s *Server) mp3Speakers(ctx context.Context) []mp3SpeakerInfo {
+	out := []mp3SpeakerInfo{}
+	if s.Store == nil {
+		return out
+	}
+	devs, err := s.Store.Devices(ctx)
+	if err != nil {
+		return out
+	}
+	for _, d := range devs {
+		if !d.InAccount || !xiaomi.WantsMP3(d.Hardware, d.MP3, d.MP3Off) {
+			continue
+		}
+		name := strings.TrimSpace(d.Alias)
+		if name == "" {
+			name = strings.TrimSpace(d.Name)
+		}
+		if name == "" {
+			name = d.DeviceID
+		}
+		out = append(out, mp3SpeakerInfo{DeviceID: d.DeviceID, Name: name})
+	}
+	return out
+}
+
+func (s *Server) voiceFormat(w http.ResponseWriter, r *http.Request) {
+	p := library.LoadFormatPrefs(r.Context(), s.Store)
+	writeJSON(w, http.StatusOK, voiceFormatOut{
+		FormatPrefs: p,
+		MP3Speakers: s.mp3Speakers(r.Context()),
+	})
+}
+
+func (s *Server) voiceFormatUpdate(w http.ResponseWriter, r *http.Request) {
+	cur := library.LoadFormatPrefs(r.Context(), s.Store)
+	var req struct {
+		Mode  string   `json:"mode"`
+		Order []string `json:"order"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.Mode == "" {
+		req.Mode = cur.Mode
+	}
+	if !library.ValidFormatMode(req.Mode) {
+		writeError(w, http.StatusBadRequest, "bad_format_mode", "格式顺序只支持 mp3、lossless 或 custom")
+		return
+	}
+	order := cur.Order
+	if len(req.Order) > 0 {
+		if !library.ValidFormatOrder(req.Order) {
+			writeError(w, http.StatusBadRequest, "bad_format_order", "自定义顺序必须包含且仅包含 MP3、无损、AAC/OGG、Hi-Res 四类")
+			return
+		}
+		order = req.Order
+	}
+	next := library.FormatPrefs{Mode: req.Mode, Order: order}.Normalize()
+	if err := library.SaveFormatPrefs(r.Context(), s.Store, next); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if s.Library != nil {
+		s.Library.SetFormatPrefs(next)
+	}
+	writeJSON(w, http.StatusOK, voiceFormatOut{
+		FormatPrefs: next,
+		MP3Speakers: s.mp3Speakers(r.Context()),
+	})
+}
+
 func (s *Server) playingUpdate(w http.ResponseWriter, r *http.Request) {
 	p := takeover.LoadPrefs(r.Context(), s.Store) // what is left out stays
 	if !readJSON(w, r, &p) {

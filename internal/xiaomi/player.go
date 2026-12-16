@@ -34,16 +34,64 @@ func EffectiveAudioID(custom string) string {
 
 const musicCPID = "355454500"
 
+// 推流接口标识：
+// - music：player_play_music（带 REPLACE_ALL 与 audio_id，audio_type 为空，默认优先）
+// - music_type：player_play_music（带 audio_type="MUSIC"，部分立体声/氛围灯机型需要它走正式音乐管线）
+// - url：player_play_url（直推 URL，兼容性与部分立体声固件常用）
+const (
+	PlayAPIMusic     = "music"
+	PlayAPIMusicType = "music_type"
+	PlayAPIURL       = "url"
+)
+
+// ValidPlayAPI 判断是否为合法的推流接口标识。
+func ValidPlayAPI(api string) bool {
+	return api == PlayAPIMusic || api == PlayAPIMusicType || api == PlayAPIURL
+}
+
+// UsesMusicAPIFor 判断指定推流接口是否走 player_play_music（带 audio_id 与 REPLACE_ALL）。
+func UsesMusicAPIFor(api string) bool {
+	return api == PlayAPIMusic || api == PlayAPIMusicType
+}
+
 // musicAPIModels play pushed URLs through player_play_music (with REPLACE_ALL); other
 // models use player_play_url. List from songloft-plugin-miot DEFAULT_MUSIC_API_MODELS.
 var musicAPIModels = map[string]bool{
 	"X08C": true, "X08E": true, "X8S": true, "X8F": true, "X4B": true, "LX05": true, "OH11": true,
-	"OH2": true, "OH2P": true, "QH2P": true, "X6A": true, "LX04": true, "L05B": true, "L05C": true, "LX06": true,
+	"OH2": true, "OH2P": true, "QH2P": true, "K03": true, "X6A": true, "LX04": true, "L05B": true, "L05C": true, "LX06": true,
 	"L06A": true, "X08A": true, "X10A": true, "L15A": true, "L16A": true, "L17A": true,
 }
 
 // UsesMusicAPI reports whether a hardware model plays URLs through player_play_music.
 func UsesMusicAPI(hardware string) bool { return musicAPIModels[strings.ToUpper(hardware)] }
+
+// DefaultPlayAPI 返回型号默认优先使用的推流接口（"music" 或 "url"）。
+func DefaultPlayAPI(hardware string) string {
+	if UsesMusicAPI(hardware) {
+		return PlayAPIMusic
+	}
+	return PlayAPIURL
+}
+
+// AlternatePlayAPI 返回与当前推流接口互补的备选接口。
+func AlternatePlayAPI(api string) string {
+	if UsesMusicAPIFor(api) {
+		return PlayAPIURL
+	}
+	return PlayAPIMusic
+}
+
+// PlayAPIMethod 返回推流接口对应的底层 ubus 方法名，便于日志与诊断展示。
+func PlayAPIMethod(api string) string {
+	switch api {
+	case PlayAPIMusic:
+		return "player_play_music"
+	case PlayAPIMusicType:
+		return "player_play_music(MUSIC)"
+	default:
+		return "player_play_url"
+	}
+}
 
 // Play states reported by player_get_play_status.
 const (
@@ -124,7 +172,7 @@ func (c *Client) ubus(ctx context.Context, s Session, deviceID, path, method str
 	}
 	if out.Code != 0 {
 		// e.g. the speaker is offline; the cloud did not deliver the call.
-		return nil, errf(KindUpstream, "%s: code %d %s", method, out.Code, out.Message)
+		return nil, &Error{Kind: KindUpstream, Detail: fmt.Sprintf("%s: code %d %s", method, out.Code, out.Message), Code: out.Code, PerDevice: true}
 	}
 	// A non-zero code inside data means the speaker received the call and refused it.
 	var dev struct {
@@ -206,13 +254,21 @@ func (c *Client) PlayURL(ctx context.Context, s Session, deviceID, hardware, aud
 }
 
 func (c *Client) playURL(ctx context.Context, s Session, deviceID, hardware, audioURL, audioID string) error {
-	if !UsesMusicAPI(hardware) {
+	return c.playURLWithAPI(ctx, s, deviceID, DefaultPlayAPI(hardware), audioURL, audioID)
+}
+
+func (c *Client) playURLWithAPI(ctx context.Context, s Session, deviceID, playAPI, audioURL, audioID string) error {
+	if !UsesMusicAPIFor(playAPI) {
 		_, err := c.ubus(ctx, s, deviceID, "mediaplayer", "player_play_url", map[string]any{"url": audioURL, "type": 2, "media": "app_ios"})
 		return err
 	}
+	audioType := ""
+	if playAPI == PlayAPIMusicType {
+		audioType = "MUSIC"
+	}
 	music := map[string]any{
 		"payload": map[string]any{
-			"audio_type": "",
+			"audio_type": audioType,
 			"audio_items": []any{map[string]any{
 				"item_id": map[string]any{
 					"audio_id": audioID,
@@ -310,6 +366,12 @@ func (m *Manager) PlayURL(ctx context.Context, deviceID, hardware, audioURL stri
 func (m *Manager) PlayURLWithAudioID(ctx context.Context, deviceID, hardware, audioURL, audioID string) error {
 	id := EffectiveAudioID(audioID)
 	return m.withSession(ctx, func(s Session) error { return m.client.playURL(ctx, s, deviceID, hardware, audioURL, id) })
+}
+
+// PlayURLWithAPI 按指定的推流接口（PlayAPIMusic / PlayAPIURL）推送音频地址，支持运行时无感自动切换。
+func (m *Manager) PlayURLWithAPI(ctx context.Context, deviceID, playAPI, audioURL, audioID string) error {
+	id := EffectiveAudioID(audioID)
+	return m.withSession(ctx, func(s Session) error { return m.client.playURLWithAPI(ctx, s, deviceID, playAPI, audioURL, id) })
 }
 
 // PlaySpeechURL gives a synthesized reply an identity distinct from library playback.

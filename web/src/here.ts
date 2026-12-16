@@ -16,7 +16,7 @@ import { QUEUE_MAX_QUEUE } from './listRules';
 
 export interface HereSong extends Slot { title: string; artist: string; album?: string; album_id?: string; cover?: string; duration_ms: number; track_id?: number; online?: string; source?: OnlineSong['source']; origin?: string; automatic?: boolean }
 type New = Omit<HereSong, 'n'>;
-export interface Here extends QueueScope { songs: HereSong[]; i: number; list: string; mode: PlayMode; on: boolean; waiting: boolean; at: number; since: number; total: number; drift: boolean; seeking: number | null; seekable: MediaRange[]; buffered: MediaRange[]; volume: number; canVolume: boolean; canEQ: boolean; eq: EQName; kbps: number; /** what a smaller copy is made as (#55) */ codec: HereCodec; said: { text: string; n: number } | null }
+export interface Here extends QueueScope { songs: HereSong[]; i: number; list: string; mode: PlayMode; on: boolean; waiting: boolean; at: number; since: number; total: number; drift: boolean; seeking: number | null; seekable: MediaRange[]; buffered: MediaRange[]; volume: number; canVolume: boolean; canEQ: boolean; eq: EQName; kbps: number; /** 按线路分别保存的网页播放码率 */ homeKbps: number; awayKbps: number; route: 'home' | 'away'; hasBothRoutes: boolean; /** what a smaller copy is made as (#55) */ codec: HereCodec; said: { text: string; n: number } | null }
 
 const coarse = matchMedia('(pointer: coarse)').matches;
 export const hereName = '本机';
@@ -27,7 +27,7 @@ const QUEUE_KEY = `${KEY}.queue`;
 const KEPT = 300; // fallback if the whole list won't fit in browser storage
 let savedSongs: HereSong[] | undefined;
 let savedRevision: string | undefined;
-let s: Here = { songs: [], i: 0, list: '', mode: 'loop', on: false, waiting: false, at: 0, since: 0, total: 0, drift: false, seeking: null, seekable: [], buffered: [], volume: 100, canVolume: false, canEQ: false, eq: 'flat', kbps: 0, codec: 'mp3', said: null };
+let s: Here = { songs: [], i: 0, list: '', mode: 'loop', on: false, waiting: false, at: 0, since: 0, total: 0, drift: false, seeking: null, seekable: [], buffered: [], volume: 100, canVolume: false, canEQ: false, eq: 'flat', kbps: 0, homeKbps: 0, awayKbps: 320, route: 'home', hasBothRoutes: false, codec: 'mp3', said: null };
 try {
   const k = JSON.parse(localStorage.getItem(KEY) ?? 'null');
   const queue = k?.revision && JSON.parse(localStorage.getItem(QUEUE_KEY) ?? 'null');
@@ -42,7 +42,31 @@ try {
 // or far connection. Each browser keeps its own choice. Online songs are already small.
 export const hereRates = [0, 320, 192, 128] as const;
 const KBPS_KEY = 'trackferry.kbps';
-try { const k = Number(localStorage.getItem(KBPS_KEY)); if ((hereRates as readonly number[]).includes(k)) s = { ...s, kbps: k }; } catch { /* 原文件 */ }
+const KBPS_HOME_KEY = 'trackferry.kbps.home';
+const KBPS_AWAY_KEY = 'trackferry.kbps.away';
+function readSavedRate(key: string): number | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return null;
+    const k = Number(raw);
+    return (hereRates as readonly number[]).includes(k) ? k : null;
+  } catch {
+    return null;
+  }
+}
+const savedHomeKbps = readSavedRate(KBPS_HOME_KEY);
+const savedAwayKbps = readSavedRate(KBPS_AWAY_KEY);
+const legacyKbps = savedHomeKbps === null && savedAwayKbps === null ? readSavedRate(KBPS_KEY) : null;
+const initHomeKbps = savedHomeKbps ?? legacyKbps ?? 0;
+const initAwayKbps = savedAwayKbps ?? legacyKbps ?? 320;
+// 一次性初始化双线路独立键，避免改了一条线路后刷新覆盖另一条的默认值
+if (savedHomeKbps === null || savedAwayKbps === null) {
+  try {
+    if (savedHomeKbps === null) localStorage.setItem(KBPS_HOME_KEY, String(initHomeKbps));
+    if (savedAwayKbps === null) localStorage.setItem(KBPS_AWAY_KEY, String(initAwayKbps));
+  } catch { /* ignore */ }
+}
+s = { ...s, homeKbps: initHomeKbps, awayKbps: initAwayKbps, kbps: initHomeKbps };
 export type HereCodec = 'mp3' | 'aac';
 const CODEC_KEY = 'trackferry.codec';
 try { if (localStorage.getItem(CODEC_KEY) === 'aac') s = { ...s, codec: 'aac' }; } catch { /* MP3 */ }
@@ -597,11 +621,36 @@ export const here = {
     try { localStorage.setItem(EQ_KEY, s.eq); } catch { /* for this visit only */ }
     return true;
   },
+  /** 按当前打开的地址更新线路：在家默认原文件，在外默认 320k，单地址也遵循实际打开线路。 */
+  setRouteContext(opened: 'home' | 'away', hasBothRoutes: boolean) {
+    const route = opened === 'away' ? 'away' : 'home';
+    const targetKbps = route === 'away' ? s.awayKbps : s.homeKbps;
+    if (s.route === route && s.hasBothRoutes === hasBothRoutes && s.kbps === targetKbps) return;
+    set({ route, hasBothRoutes, kbps: targetKbps });
+  },
+  /** 设置指定线路（在家/在外）的网页播放码率，若恰为当前线路则同步生效；不回写旧通用键避免串味。 */
+  setRouteQuality(route: 'home' | 'away', kbps: number) {
+    if (!(hereRates as readonly number[]).includes(kbps)) return;
+    try {
+      localStorage.setItem(KBPS_HOME_KEY, String(route === 'home' ? kbps : s.homeKbps));
+      localStorage.setItem(KBPS_AWAY_KEY, String(route === 'away' ? kbps : s.awayKbps));
+    } catch { /* for this visit only */ }
+    const changed = route === s.route && kbps !== s.kbps;
+    const patch: Partial<Here> = route === 'away' ? { awayKbps: kbps } : { homeKbps: kbps };
+    if (route === s.route) {
+      patch.kbps = kbps;
+    }
+    set(patch);
+    if (changed) here.again();
+  },
   /** Chooses the 音质 of this browser; a song of the library playing goes on in it from where it is. */
   quality(kbps: number) {
     if (!(hereRates as readonly number[]).includes(kbps) || kbps === s.kbps) return;
-    try { localStorage.setItem(KBPS_KEY, String(kbps)); } catch { /* for this visit only */ }
-    set({ kbps });
+    try {
+      localStorage.setItem(KBPS_HOME_KEY, String(s.route === 'home' ? kbps : s.homeKbps));
+      localStorage.setItem(KBPS_AWAY_KEY, String(s.route === 'away' ? kbps : s.awayKbps));
+    } catch { /* for this visit only */ }
+    set(s.route === 'away' ? { kbps, awayKbps: kbps } : { kbps, homeKbps: kbps });
     here.again();
   },
   /** Chooses what this browser's smaller copies are made as: MP3, or AAC (smaller for the same sound). */

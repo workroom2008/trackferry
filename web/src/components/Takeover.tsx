@@ -68,7 +68,7 @@ export function Takeover({ devices, one }: { devices: Device[]; /** Inside one s
           </button>
         </div>
       )}
-      {runs && runs.length > 0 && <ul className="run-list">{runs.map((r) => <RunRow key={r.id} run={r} />)}</ul>}
+      {runs && runs.length > 0 && <ul className="run-list">{runs.map((r, i) => <RunRow key={r.id} run={r} autoOpen={i === 0} />)}</ul>}
     </section>
   );
 }

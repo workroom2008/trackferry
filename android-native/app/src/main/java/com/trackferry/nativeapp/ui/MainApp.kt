@@ -332,7 +332,7 @@ fun TrackFerryRoot(
             subtitle = "Android 手机 · 实时直出",
             kind = com.trackferry.nativeapp.model.OutputKind.Local,
             isOnline = true,
-            volume = 0.85f,
+            volume = 1f,
         )
     val lyrics = remember(currentTrack?.id, simulation.forceInstrumental, dataRevision) {
         currentTrack?.let { app.repository.getLyrics(it.id) }.orEmpty()
@@ -1079,7 +1079,7 @@ fun TrackFerryRoot(
                                         currentTrack = targetTrack,
                                         onSelectTier = { tier ->
                                             app.haptics.lightTick()
-                                            app.playbackStore.setQualityTier(tier)
+                                            app.setCurrentRouteQuality(tier, applyImmediately = true)
                                             if (sheetStack.size > 1) popSheet() else clearSheets()
                                         },
                                         onSelectVersion = { ver ->

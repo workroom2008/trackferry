@@ -43,6 +43,15 @@ func TestPlayerCallsRelayThroughUbus(t *testing.T) {
 	if err := m.PlayURL(ctx, "d1", "QH2P", "http://nas/stream/ghi"); err != nil {
 		t.Fatal(err)
 	}
+	if err := m.PlayURL(ctx, "d1", "K03", "http://nas/stream/jkl"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.PlayURLWithAPI(ctx, "d1", PlayAPIURL, "http://nas/stream/mno", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.PlayURLWithAPI(ctx, "d1", PlayAPIMusic, "http://nas/stream/pqr", ""); err != nil {
+		t.Fatal(err)
+	}
 
 	f.ubusMu.Lock()
 	defer f.ubusMu.Unlock()
@@ -52,6 +61,7 @@ func TestPlayerCallsRelayThroughUbus(t *testing.T) {
 	}
 	want := []string{
 		"player_get_play_status", "player_play_operation", "player_set_volume",
+		"player_play_music", "player_play_url", "player_play_music",
 		"player_play_music", "player_play_url", "player_play_music",
 	}
 	if len(methods) != len(want) {
@@ -93,5 +103,39 @@ func TestParsePlayStatusRejectsMissingState(t *testing.T) {
 	p, err := parsePlayStatus(json.RawMessage(`{"code":0,"info":"{\"status\":0}"}`))
 	if err != nil || p.Volume != -1 || p.Position != -1 || p.Playing() {
 		t.Fatalf("%+v %v", p, err)
+	}
+}
+
+func TestPlayURLWithAPIMusicTypeSetsAudioTypeMUSIC(t *testing.T) {
+	f := newFake(t)
+	m, _ := newManager(t, f, filepath.Join(t.TempDir(), "xiaomi.json"))
+	ctx := context.Background()
+	m.StartQR(ctx)
+	close(f.scanned)
+	waitState(t, m, QRLinked)
+	if err := m.PlayURLWithAPI(ctx, "d1", PlayAPIMusicType, "http://nas/stream/stereo.wav", OurAudioID); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.ubusCalls) != 1 || f.ubusCalls[0].Get("method") != "player_play_music" {
+		t.Fatalf("ubus calls = %v", f.ubusCalls)
+	}
+	var msg struct {
+		Start string `json:"startaudioid"`
+		Music string `json:"music"`
+	}
+	if err := json.Unmarshal([]byte(f.ubusCalls[0].Get("message")), &msg); err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		Behavior string `json:"play_behavior"`
+		Payload  struct {
+			AudioType string `json:"audio_type"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(msg.Music), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Payload.AudioType != "MUSIC" || payload.Behavior != "REPLACE_ALL" {
+		t.Fatalf("music_type payload = %s", msg.Music)
 	}
 }

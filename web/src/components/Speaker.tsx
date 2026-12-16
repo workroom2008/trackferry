@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { api, ApiError, type Controls, type Device, type Hush, type Mode, type PlayMode, type Press, type WatchStatus } from '../api';
+import { api, ApiError, type Controls, type Device, type Hush, type Mode, type PlayMode, type Press, type RoutePin, type WatchStatus } from '../api';
 import { here, hereName, useHere } from '../here';
 import { localPlayer } from '../experience';
 import { onDeck, songOf, useLive } from '../live';
@@ -102,6 +102,41 @@ function MP3Switch({ device, noFLAC, onChange }: { device: Device; noFLAC: boole
   );
 }
 
+function RoutePinPick({ device, onChange }: { device: Device; onChange: (d: Device) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const pin: RoutePin = device.route_pin ?? '';
+  const learnedLabel = device.route_learned === 'away' ? '在外' : '在家';
+  const set = async (next: RoutePin) => {
+    setBusy(true);
+    try {
+      onChange(await api.setRoutePin(device.device_id, next));
+      setError(null);
+    } catch (e) {
+      setError((e as ApiError).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="hush">
+      <span>取歌线路</span>
+      <Pick
+        label={`${deviceTitle(device)}取歌线路`}
+        value={pin}
+        choices={[
+          { value: '' as RoutePin, label: `自动（${learnedLabel}）` },
+          { value: 'home' as RoutePin, label: '在家' },
+          { value: 'away' as RoutePin, label: '在外' },
+        ]}
+        onPick={(v) => { if (!busy) void set(v); }}
+      />
+      <small>{pin === '' ? '默认自动：没取到歌时约 3 秒自动换另一条线路，连续两次后记住' : pin === 'away' ? '固定走在外地址，无损歌默认先转成 320k MP3' : '固定走在家地址'}</small>
+      {error && <p className="field-error" role="alert">{error}</p>}
+    </div>
+  );
+}
+
 function CoverAudioPick({ device, onChange }: { device: Device; onChange: (d: Device) => void }) {
   const [val, setVal] = useState(device.cover_audio_id ?? '');
   const [busy, setBusy] = useState(false);
@@ -174,7 +209,7 @@ function rowStatus(device: Device, watch: WatchStatus | undefined, song: string 
 }
 
 /** One speaker as one row of the list; its settings open over the page. */
-export function SpeakerRow({ device, watch, onChange, tests, onAI }: { device: Device; watch?: WatchStatus; onChange: (d: Device) => void; tests: boolean; onAI?: () => void }) {
+export function SpeakerRow({ device, watch, onChange, tests, onAI, stereoBadge }: { device: Device; watch?: WatchStatus; onChange: (d: Device) => void; tests: boolean; onAI?: () => void; stereoBadge?: { text: string; active: boolean } | null }) {
   const [open, setOpen] = useState(false);
   const f = onDeck(useLive().flows, device.device_id);
   const song = f?.player?.phase === 'playing' ? songOf(f)?.title : undefined;
@@ -185,7 +220,10 @@ export function SpeakerRow({ device, watch, onChange, tests, onAI }: { device: D
       <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog">
         <Body mode={mode} state={watch?.state} />
         <span className="spk-main">
-          <b>{deviceTitle(device)}</b>
+          <span className="spk-name-line">
+            <b>{deviceTitle(device)}</b>
+            {stereoBadge && <span className={`spk-stereo-tag ${stereoBadge.active ? 'on' : ''}`}>{stereoBadge.text}</span>}
+          </span>
           <small><span className={isOnline(device) && device.in_account ? 'on-dot' : 'off-dot'}>{device.in_account ? (isOnline(device) ? '在线' : '离线') : '不在账号中'}</span>{deviceSubtitle(device)}</small>
           {status && <small className={`spk-status ${status.bad ? 'bad' : ''}`}>{status.text}</small>}
         </span>
@@ -209,6 +247,7 @@ function SpeakerSettings({ device, watch, onChange, tests, onClose, onAI }: { de
         <p className="spk-hint">{device.in_account ? modeHint[device.mode] : '设置会保留，重新绑定后恢复。'}{device.in_account && !device.takeover_allowed && device.mode !== 'takeover' && <> 接管要先在 config.yaml 的 <code>takeover_speakers</code> 里写上它的名字。</>}</p>
       </section>
       {on && device.mode === 'takeover' && <section className="spk-part"><HushPick device={device} onChange={onChange} /></section>}
+      {on && device.has_both_routes && <section className="spk-part"><RoutePinPick device={device} onChange={onChange} /></section>}
       {on && (device.can_mp3 || device.server_mp3 || device.mp3 || noFLAC) && <section className="spk-part"><MP3Switch device={device} noFLAC={noFLAC} onChange={onChange} /></section>}
       {on && device.uses_music_api && <section className="spk-part"><CoverAudioPick device={device} onChange={onChange} /></section>}
       {on && device.notes?.length > 0 && <ul className="spk-notes">{device.notes.map((n) => <li key={n.kind}>{n.text}{n.kind === 'flac' && (!device.mp3 ? '“无损转 MP3”已关，无损歌照原文件放。' : device.can_mp3 ? '无损歌会自动转成 MP3 再放。' : '曲库服务器（飞牛、Navidrome、Jellyfin、Emby）里的无损歌会请服务器转成 MP3 再放；音乐文件夹里的无损歌，换“换个版本”里的在线 MP3。')}</li>)}</ul>}

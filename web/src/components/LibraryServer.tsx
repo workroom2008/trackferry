@@ -185,8 +185,14 @@ export function LibraryServerCard({ kind, onLight }: { kind: MediaKind; onLight:
 
   return (
     <Setting id={kind} icon={icon} title={p.name} light={light ?? 'off'} state={state} says={says}
-      toggle={{ on, onToggle: toggle, busy: busy && flip !== null, label: on ? `关掉 ${p.name}` : `用 ${p.name} 当曲库`, expand: form }}
-      actions={view.linked && serving && !form ? <><button className="btn" disabled={running || busy} onClick={async () => { setBusy(true); try { await api.scanLibrary(); await load(); } catch (e) { setError((e as ApiError).message); } finally { setBusy(false); } }}>{running ? <><span className="spinner spinner-tiny" />正在同步</> : '立即同步'}</button><button className="btn btn-quiet" onClick={() => openForm(false)}>换个用户</button><button className="btn btn-quiet" onClick={() => setConfirm(true)}>断开</button></> : undefined}>
+      toggle={{ on, onToggle: toggle, busy: busy && flip !== null, label: on ? `关掉 ${p.name}` : `用 ${p.name} 当曲库`, expand: form || confirm, canExpand: view.linked }}
+      actions={view.linked && !form ? <>{serving && <button className="btn" disabled={running || busy} onClick={async () => { setBusy(true); try { await api.scanLibrary(); await load(); } catch (e) { setError((e as ApiError).message); } finally { setBusy(false); } }}>{running ? <><span className="spinner spinner-tiny" />正在同步</> : '立即同步'}</button>}<button className="btn btn-quiet" onClick={() => { setConfirm(false); openForm(false); }}>换个用户</button><button className="btn btn-quiet" disabled={busy} onClick={() => setConfirm((v) => !v)}>断开</button></> : undefined}>
+      {confirm && !form && (
+        <div className="confirm">
+          <p>断开后删除保存的令牌{serving && `，曲库里 ${p.name} 的歌随之清掉`}。{p.name} 里的内容不受影响，再连上会重新读回来。</p>
+          <div className="card-actions"><button className="btn btn-danger" disabled={busy} onClick={unlink}>{busy ? '正在断开…' : '确认断开'}</button><button className="btn btn-quiet" disabled={busy} onClick={() => setConfirm(false)}>取消</button></div>
+        </div>
+      )}
       {view.linked && serving && !form && (
         <>
           {view.error && <Notice tone="warn" title={`${p.name} 刚才没有应答`}><p>{view.error}。服务器恢复后自动接上，不用重新登录。</p></Notice>}
@@ -207,11 +213,10 @@ export function LibraryServerCard({ kind, onLight }: { kind: MediaKind; onLight:
           </dl>
         </>
       )}
-      {confirm && !form && (
-        <div className="confirm">
-          <p>断开后删除保存的令牌{serving && `，曲库里 ${p.name} 的歌随之清掉`}。{p.name} 里的内容不受影响，再连上会重新读回来。</p>
-          <div className="card-actions"><button className="btn btn-danger" disabled={busy} onClick={unlink}>确认断开</button><button className="btn btn-quiet" onClick={() => setConfirm(false)}>取消</button></div>
-        </div>
+      {view.linked && !serving && !form && view.url && (
+        <dl className="kv">
+          <div><dt>地址</dt><dd className="mono">{view.url}</dd></div>
+        </dl>
       )}
       {form && <ConnectForm kind={kind} url={url} setUrl={setUrl} user={user} setUser={setUser} pw={pw} setPw={setPw} reveal={reveal} setReveal={setReveal} byKey={byKey && !!p.key} setByKey={(b) => { setByKey(b); setPw(''); setProbe({ state: 'idle' }); }}
         probe={probe} tick={tick} linked={view.linked} onSubmit={submit}

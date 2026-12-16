@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -44,10 +43,6 @@ const (
 // staleAfter marks records that became visible long after Xiaomi recognised them. They are
 // recorded but must never be acted on once takeover exists.
 const staleAfter = 2 * time.Minute
-
-// modelsWithoutRecords read conversations through a different (ubus) API, see xiaomusic
-// GET_ASK_BY_MINA; not supported yet.
-var modelsWithoutRecords = map[string]bool{"M01": true}
 
 // DeviceStatus is one watched speaker.
 type DeviceStatus struct {
@@ -339,10 +334,6 @@ func (o *Observer) tick(ctx context.Context, between bool) {
 		}
 		w.status.Name = firstNonEmpty(d.Alias, d.Name, d.DeviceID)
 		w.hardware, w.mode = d.Hardware, d.Mode
-		if modelsWithoutRecords[strings.ToUpper(d.Hardware)] {
-			w.status.State, w.status.Error = StateUnsupported, "这个型号的对话记录要走另一种接口，暂不支持"
-			continue
-		}
 		if paused != "" {
 			// A watch that resumes after a pause starts from a fresh watermark.
 			w.status.State, w.baseline = StatePaused, false
@@ -421,7 +412,7 @@ func (o *Observer) poll(ctx context.Context, id string, w *watch, dialogue bool)
 		if w.failures == 1 && refused(err) {
 			backoff = o.interval // Xiaomi turns a read down now and then: just read again
 		}
-		if k := xiaomi.KindOf(err); k == xiaomi.KindNetwork {
+		if k := xiaomi.KindOf(err); k == xiaomi.KindNetwork || xiaomi.IsPerDevice(err) {
 			backoff = min(backoff, maxOffline)
 		} else if w.failures > 3 { // refused: leave Xiaomi alone for a while
 			backoff = min(o.interval<<min(w.failures, 10), maxRefused)
@@ -545,6 +536,9 @@ func explain(err error) string {
 	if xiaomi.Hiccup(err) {
 		return "小米服务器接连没答上来（code 999），会一直重读"
 	}
+	if xiaomi.IsPerDevice(err) {
+		return "这台音箱暂时连不上或没有响应（可能离线）"
+	}
 	switch xiaomi.KindOf(err) {
 	case xiaomi.KindNetwork:
 		return "连不上小米服务器"
@@ -557,9 +551,9 @@ func explain(err error) string {
 	}
 }
 
-// refused is whether Xiaomi turned the read down, as against the line or the login failing.
+// refused is whether Xiaomi turned the read down, as against the line, one speaker or the login failing.
 func refused(err error) bool {
-	return !errors.Is(err, xiaomi.ErrNotLinked) && xiaomi.KindOf(err) == xiaomi.KindUpstream
+	return !errors.Is(err, xiaomi.ErrNotLinked) && xiaomi.KindOf(err) == xiaomi.KindUpstream && !xiaomi.IsPerDevice(err)
 }
 
 func firstNonEmpty(v ...string) string {

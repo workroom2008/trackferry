@@ -76,6 +76,7 @@ func (s *Server) tvHandler(web bool) http.Handler {
 	mux.Handle("POST "+tvAPI+"/online-prepared", s.tvAuth(http.HandlerFunc(s.onlinePrepared))) // 播放列表的预载情况
 	read("/sources", s.tvSources)                                                              // 自己加的音乐服务器（Subsonic 等）叫什么，电视照着显示
 	read("/comments", s.songComments)                                                          // 歌曲热评，与网页同一份开关和缓存
+	read("/network", s.tvNetwork)                                                              // 下发在家/在外地址，电视自动保存第二个地址，无需重新配对
 	read("/audio", s.tvAudio)
 	// 榜单，与网页「榜单」页同一份；电视只拿到歌的信息，不带文件路径
 	read("/charts", s.charts)
@@ -391,7 +392,25 @@ func (s *Server) tvFindCover(w http.ResponseWriter, r *http.Request) {
 	s.cover(w, r)
 }
 
+// tvNetwork 在已配对认证后向电视下发在家与在外地址，以及服务端是否支持转码。
+func (s *Server) tvNetwork(w http.ResponseWriter, r *http.Request) {
+	out := s.clientNetwork(s.LoadNetworkConfig(r.Context()))
+	out["tv_port"] = s.TVPort // 在家直连电视接口用的端口，0 为没有开
+	writeJSON(w, http.StatusOK, out)
+}
+
 func (s *Server) tvAudio(w http.ResponseWriter, r *http.Request) {
+	// 同时兼容 ?kbps=320 与 ?quality=320|192|128|original 两种写法，交给统一的 hereAudio 处理。
+	q := r.URL.Query()
+	if q.Get("kbps") == "" {
+		if qual := strings.TrimSpace(q.Get("quality")); qual == "320" || qual == "192" || qual == "128" {
+			r2 := r.Clone(r.Context())
+			qv := r2.URL.Query()
+			qv.Set("kbps", qual)
+			r2.URL.RawQuery = qv.Encode()
+			r = r2
+		}
+	}
 	s.hereAudio(w, r)
 }
 

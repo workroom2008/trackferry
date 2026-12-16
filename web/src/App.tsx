@@ -19,7 +19,7 @@ import { monitorTV, tvTarget } from './tv';
 import { seedPublicURL } from './publicurl';
 import { changed, experienceVersion, holdRemote, localPlayer, modePage, readExperience } from './experience';
 import { setRemoteLiveEnabled } from './live';
-import { bindPlayer } from './here';
+import { bindPlayer, here } from './here';
 import { cancelRemotePlay } from './playback';
 
 const ExperiencePage = lazy(() => import('./pages/Experience'));
@@ -120,6 +120,9 @@ function Inner() {
       active.current = next;
       const restored = bindPlayer(next);
       await restored;
+      if (next.authenticated) {
+        void api.network().then((n) => here.setRouteContext(n.current_route, n.has_both)).catch(() => {});
+      }
       if (check !== checking.current) return;
       setModeRoute(modePage() ? location.hash : '');
       setFatal(null);

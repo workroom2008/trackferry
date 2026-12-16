@@ -123,8 +123,28 @@ func newIndex(rows []store.TrackRow) *index {
 // Match is one file that fits a request. Lower Score is better.
 type Match struct {
 	store.TrackRow
-	Score int  `json:"score"`
-	Near  bool `json:"near,omitempty"` // found by one misheard character: nothing matched as typed
+	Score             int  `json:"score"`
+	FitRank           int  `json:"-"`              // 歌名、歌手与版本匹配度，越小越贴近
+	RecordingFavorite bool `json:"-"`              // 自身或同一录音其他格式已收藏
+	FormatRank        int  `json:"-"`              // 按当前点歌格式顺序算出的排位，越小越优先
+	Near              bool `json:"near,omitempty"` // found by one misheard character: nothing matched as typed
+}
+
+// CompareMatch 按规则比较两条候选：1.歌名/歌手/版本符合度 2.是否收藏（含同录音） 3.格式顺序。
+func CompareMatch(a, b Match) int {
+	if a.FitRank != b.FitRank {
+		return a.FitRank - b.FitRank
+	}
+	if a.RecordingFavorite != b.RecordingFavorite {
+		if a.RecordingFavorite {
+			return -1
+		}
+		return 1
+	}
+	if a.FormatRank != b.FormatRank {
+		return a.FormatRank - b.FormatRank
+	}
+	return a.Score - b.Score
 }
 
 // Result of looking a song up.
@@ -145,13 +165,22 @@ func formatRank(t store.TrackRow) int {
 
 // Song looks a song up. request is the whole utterance (versions it mentions are allowed).
 func (l *Library) Song(title, artist, request string) Result {
+	return l.SongWithPrefs(title, artist, request, l.FormatPrefs())
+}
+
+// SongWithPrefs 按指定的点歌格式顺序查找歌曲。
+func (l *Library) SongWithPrefs(title, artist, request string, prefs FormatPrefs) Result {
 	l.mu.RLock()
 	x := l.idx
 	l.mu.RUnlock()
-	return x.song(title, artist, request)
+	return x.songWithPrefs(title, artist, request, prefs)
 }
 
 func (x *index) song(title, artist, request string) Result {
+	return x.songWithPrefs(title, artist, request, DefaultFormatPrefs())
+}
+
+func (x *index) songWithPrefs(title, artist, request string, prefs FormatPrefs) Result {
 	want := names.Norm(title)
 	if want == "" {
 		return Result{}
@@ -192,17 +221,28 @@ func (x *index) song(title, artist, request string) Result {
 				bestTier = tier
 			}
 		}
-		score := formatRank(t) + 20*names.VersionPenalty(t.Title+" "+t.Album, request)
+		fit := 100 * names.VersionPenalty(t.Title+" "+t.Album, request)
 		if names.Norm(t.Title) != want {
-			score += 10
-		}
-		if t.Favorite {
-			score -= 5
+			fit += 20
 		}
 		if artist != "" && tier < names.MatchExact {
-			score += 1
+			fit += 5
 		}
-		hits = append(hits, ranked{m: Match{TrackRow: t, Score: score}, tier: tier})
+		fmtRank := formatRankWithPrefs(t, prefs)
+		score := fit + fmtRank
+		if t.Favorite {
+			score -= 10
+		}
+		hits = append(hits, ranked{
+			m: Match{
+				TrackRow:          t,
+				Score:             score,
+				FitRank:           fit,
+				RecordingFavorite: t.Favorite,
+				FormatRank:        fmtRank,
+			},
+			tier: tier,
+		})
 	}
 	// 有全称命中时，分属几人的中文简称也不算（说 "小鱼" 就放小鱼的，不放 DJ小鱼、MC小鱼 的）。
 	clash := bestTier == names.MatchExact && x.hanClash[names.Norm(artist)]
@@ -217,7 +257,8 @@ func (x *index) song(title, artist, request string) Result {
 		}
 		ms = append(ms, h.m)
 	}
-	sort.SliceStable(ms, func(i, j int) bool { return ms[i].Score < ms[j].Score })
+	propagateRecordingFavorites(ms)
+	sort.SliceStable(ms, func(i, j int) bool { return CompareMatch(ms[i], ms[j]) < 0 })
 	res := Result{Matches: ms}
 	if artist == "" {
 		// A cover that says so in its title ("晴天 (女声治愈版)") does not rival the plain song.
@@ -244,6 +285,56 @@ func (x *index) song(title, artist, request string) Result {
 	return res
 }
 
+// propagateRecordingFavorites 将收藏标记在“同一录音”的不同格式间共享。
+// 预先为候选计算规范化歌名与版本并按桶索引，避免同名候选多时 O(N*F) 重复规范化分配。
+func propagateRecordingFavorites(ms []Match) {
+	type recKey struct {
+		title    string
+		versions string
+	}
+	type favEntry struct {
+		artist     string
+		durationMS int64
+	}
+	keyOf := func(t store.TrackRow) (recKey, bool) {
+		title := names.Norm(t.Title)
+		if title == "" {
+			return recKey{}, false
+		}
+		return recKey{
+			title:    title,
+			versions: strings.Join(names.Versions(t.Title+" "+t.Album), "\x00"),
+		}, true
+	}
+	byKey := make(map[recKey][]favEntry)
+	for _, m := range ms {
+		if !m.Favorite {
+			continue
+		}
+		if k, ok := keyOf(m.TrackRow); ok {
+			byKey[k] = append(byKey[k], favEntry{artist: m.Artist, durationMS: m.DurationMS})
+		}
+	}
+	if len(byKey) == 0 {
+		return
+	}
+	for i := range ms {
+		if ms[i].RecordingFavorite {
+			continue
+		}
+		k, ok := keyOf(ms[i].TrackRow)
+		if !ok {
+			continue
+		}
+		for _, fav := range byKey[k] {
+			if names.SameArtist(ms[i].Artist, fav.artist) && sameLength(ms[i].DurationMS, fav.durationMS) {
+				ms[i].RecordingFavorite = true
+				break
+			}
+		}
+	}
+}
+
 // groupArtists merges credits that share a name ("周杰伦" and "周杰伦/费玉清", or "邓紫棋" and
 // "G.E.M.邓紫棋" are one singer's song) and reports whether more than one group is left.
 func groupArtists(ms []Match) ([]string, bool) {
@@ -258,6 +349,11 @@ func groupArtists(ms []Match) ([]string, bool) {
 // Split tries to read text as artist and title in either order, with or without a space
 // ("周杰伦晴天", "晴天 周杰伦"), and returns the first reading the library confirms.
 func (l *Library) Split(text, request string) (Result, string, string) {
+	return l.SplitWithPrefs(text, request, l.FormatPrefs())
+}
+
+// SplitWithPrefs 按指定的点歌格式顺序尝试拆分歌手与歌名并检索。
+func (l *Library) SplitWithPrefs(text, request string, prefs FormatPrefs) (Result, string, string) {
 	l.mu.RLock()
 	x := l.idx
 	l.mu.RUnlock()
@@ -265,7 +361,7 @@ func (l *Library) Split(text, request string) (Result, string, string) {
 		if !x.hasArtistForSong(artist) {
 			return Result{}, false
 		}
-		r := x.song(title, artist, request)
+		r := x.songWithPrefs(title, artist, request, prefs)
 		return r, len(r.Matches) > 0
 	}
 	if f := strings.Fields(text); len(f) > 1 {

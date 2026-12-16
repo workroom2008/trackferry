@@ -108,6 +108,7 @@ type Library struct {
 	mu             sync.RWMutex
 	scanMu         sync.Mutex
 	idx            *index
+	formatPrefs    FormatPrefs
 	marks          map[string]bool // favourites kept here, by path; nil: each song's own
 	combinedMarks  bool
 	randomExcluded map[string]bool // paths excluded from automatic music

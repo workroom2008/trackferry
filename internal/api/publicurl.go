@@ -142,6 +142,7 @@ func (s *Server) probeServe(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.WriteString(w, "trackferry:"+n)
+	markVerifyStream(n)
 }
 
 var (
@@ -179,7 +180,10 @@ func (s *Server) publicURLSave(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "internal", err.Error())
 			return
 		}
+		_ = s.Store.SetSetting(r.Context(), SettingHomeURL, "")
 		s.clearPublicURL()
+		s.SyncStreamBases(r.Context())
+		s.broadcastNetworkChanged(r.Context())
 		writeJSON(w, http.StatusOK, s.publicURLBody(r.Context()))
 		return
 	}
@@ -192,8 +196,24 @@ func (s *Server) publicURLSave(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	// 与新双地址配置保持同步：按字面归类更新对应地址。
+	if IsHomeAddress(clean) {
+		_ = s.Store.SetSetting(r.Context(), SettingHomeURL, clean)
+	} else {
+		cur := s.LoadNetworkConfig(r.Context())
+		_ = s.Store.SetSettings(r.Context(), map[string]string{
+			SettingAwayURL:      clean,
+			SettingAwayClientOK: flag(cur.AwayClientOK && cur.AwayURL == clean), // 换了网址，客户端能不能用要重新检测
+			SettingAwayStreamOK: "1",
+			SettingAwayVerified: "1",
+			settingAwayPrevURL:  "",
+			settingAwayPrevOK:   "",
+		})
+	}
 	// 换地址后新的取歌链接立刻生效，不用重启。
 	s.applyPublicURL(clean)
+	s.SyncStreamBases(r.Context())
+	s.broadcastNetworkChanged(r.Context())
 	writeJSON(w, http.StatusOK, s.publicURLBody(r.Context()))
 }
 

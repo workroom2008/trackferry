@@ -56,6 +56,8 @@ public sealed partial class SpeakersPage : Page
     private readonly AppServices _services = AppServices.Instance;
     private IReadOnlyList<SpeakerDevice> _speakers = Array.Empty<SpeakerDevice>();
     private IReadOnlyList<SpeakerDevice> _alarmSpeakers = Array.Empty<SpeakerDevice>();
+    private IReadOnlyList<StereoPairModel> _stereoPairs = Array.Empty<StereoPairModel>();
+    private bool _stereoStreamReady = true;
     private AiModeConfig? _loadedAiConfig;
     private readonly Dictionary<string, (ToggleSwitch Enabled, CheckBox Continuous)> _aiDeviceControls = new();
     private long? _editingAlarmId;
@@ -112,6 +114,9 @@ public sealed partial class SpeakersPage : Page
         TabSpeakersBtn.Content = _speakers.Count > 0 ? $"设备 {_speakers.Count}" : "设备";
         if (_services.CanSettings)
         {
+            var stereoOverview = await _services.ApiClient.GetStereoPairsAsync();
+            _stereoPairs = stereoOverview.Pairs;
+            _stereoStreamReady = stereoOverview.StreamReady;
             RenderSpeakers();
             await RenderAiAsync();
         }
@@ -250,6 +255,8 @@ public sealed partial class SpeakersPage : Page
                 SpeakerCardsStack.Children.Add(BuildSpeakerCard(spk, palette));
             }
         }
+
+        RenderStereoPairsSection(palette);
     }
 
     private Border BuildSpeakerCard(SpeakerDevice spk, Design.TrackFerryPalette palette)
@@ -270,7 +277,24 @@ public sealed partial class SpeakersPage : Page
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.Children.Add(new Image { Source = BrandAssets.Speaker(), Width = 42, Height = 48, Stretch = Stretch.Uniform });
         var titleStack = new StackPanel { Spacing = 3 };
-        titleStack.Children.Add(new TextBlock { Text = string.IsNullOrWhiteSpace(spk.Alias) ? spk.Name : $"{spk.Alias} ({spk.Name})", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(palette.Ink) });
+        var nameRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        nameRow.Children.Add(new TextBlock { Text = string.IsNullOrWhiteSpace(spk.Alias) ? spk.Name : $"{spk.Alias} ({spk.Name})", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(palette.Ink), VerticalAlignment = VerticalAlignment.Center });
+        var stereoBadge = GetStereoRoleBadge(spk.DeviceId);
+        if (stereoBadge is not null)
+        {
+            var badgeAccent = stereoBadge.Value.Active ? palette.Stone : palette.Ink2;
+            nameRow.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(999),
+                Padding = new Thickness(8, 2, 8, 2),
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = new SolidColorBrush(Color.FromArgb((byte)(stereoBadge.Value.Active ? 36 : 20), badgeAccent.R, badgeAccent.G, badgeAccent.B)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb((byte)(stereoBadge.Value.Active ? 92 : 52), badgeAccent.R, badgeAccent.G, badgeAccent.B)),
+                BorderThickness = new Thickness(1),
+                Child = new TextBlock { Text = stereoBadge.Value.Text, FontSize = 11.5, FontWeight = Microsoft.UI.Text.FontWeights.Medium, Foreground = new SolidColorBrush(badgeAccent) }
+            });
+        }
+        titleStack.Children.Add(nameRow);
         var watchTxt = spk.WatchState switch
         {
             "listening" => $" · 已记录 {spk.WatchRecorded} 条", "starting" => " · 正在连接",

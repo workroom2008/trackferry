@@ -192,6 +192,11 @@ data class ClientMeInfo(
     val experienceMode: String = "legacy",
     val canChangeMode: Boolean = false,
     val serverId: String = "",
+    val networkHomeUrl: String = "",
+    val networkAwayUrl: String = "",
+    /** 管理员删除过的在外地址：只有本机存的是其中之一才清掉。 */
+    val networkAwayRemoved: List<String> = emptyList(),
+    val networkCanTranscode: Boolean = true,
 ) {
     val isLocalPlayer: Boolean get() = experienceMode == "local_player"
     val canUseHomeControl: Boolean get() = experienceMode == "home_control" || experienceMode == "legacy"
@@ -389,8 +394,9 @@ data class PlaybackSnapshot(
     val durationMs: Long = 0L,
     val playMode: PlayMode = PlayMode.Sequential,
     val qualityTier: QualityTier = QualityTier.Original,
+    val qualityApplyNonce: Long = 0L,
     val outputTargetId: String = "local",
-    val volume: Float = 0.85f,
+    val volume: Float = 1f,
     val lyricOffsetMs: Long = 0L,
     val showTranslation: Boolean = true,
     val showCommentBubbles: Boolean = true,

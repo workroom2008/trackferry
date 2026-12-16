@@ -454,6 +454,7 @@ func serve() error {
 	})
 	go engine.RecoverVolumes(ctx) // a crash mid-takeover must not leave a speaker muted
 	lib := library.New(cfg.MusicDir, st, log)
+	lib.SetFormatPrefs(library.LoadFormatPrefs(ctx, st))
 	lib.SetThumbs(filepath.Join(cfg.DataDir, "thumbs"), budget.Grew) // small covers of the music folder
 	fn, err := feiniu.NewManager(filepath.Join(private, "feiniu.json"))
 	if err != nil {
@@ -669,7 +670,19 @@ func serve() error {
 		// them. What cannot be converted (no ffmpeg, not 飞牛's) is played as it is.
 		MP3: func(id string) bool {
 			d, err := st.Device(context.Background(), id)
-			return err == nil && xiaomi.WantsMP3(d.Hardware, d.MP3, d.MP3Off)
+			if err != nil {
+				return false
+			}
+			if xiaomi.WantsMP3(d.Hardware, d.MP3, d.MP3Off) {
+				return true
+			}
+			// 双地址下音箱走在外线路时，无损默认先转成 320k MP3；已明确关闭「无损转 MP3」的尊重用户选择。
+			if streams.HasBothBases() && !d.MP3Off {
+				if d.RoutePin == store.RouteAway || (d.RoutePin == store.RouteAuto && d.RouteLearned == store.RouteAway) {
+					return true
+				}
+			}
+			return false
 		},
 		Allowed: func(id string) bool {
 			name := speakerName(id)
@@ -815,7 +828,19 @@ func serve() error {
 			alarmSvc.DismissByVoice(id)
 			stop = true
 		}
-		engine.Hear(id, takeover.Heard{Stop: stop, Audio: slices.Contains(r.AnswerTypes, "AUDIO"), Answer: utf8.RuneCountInString(r.Answer)})
+		heard := takeover.Heard{Stop: stop, Audio: slices.Contains(r.AnswerTypes, "AUDIO"), Answer: utf8.RuneCountInString(r.Answer)}
+		engine.Hear(id, heard)
+		if pair, ok, err := st.StereoPairForDevice(ctx, id); err == nil && ok && pair.Active() && pair.PeerDeviceID == id {
+			peer, perr := st.Device(ctx, id)
+			lead, lerr := st.Device(ctx, pair.LeadDeviceID)
+			if perr == nil && lerr == nil && peer.InAccount && peer.Mode == store.ModeTakeover && dispatcher.Allowed(peer.DeviceID) &&
+				lead.InAccount && lead.Mode == store.ModeTakeover && dispatcher.Allowed(lead.DeviceID) {
+				if slices.Contains(r.AnswerTypes, "AUDIO") {
+					dispatcher.Forget(pair.LeadDeviceID)
+				}
+				engine.Hear(pair.LeadDeviceID, heard)
+			}
+		}
 	}
 	voiceAI, err := aimode.New(filepath.Join(private, "ai-mode.json"), xm, streams, st.Device)
 	if err != nil {
@@ -867,6 +892,9 @@ func serve() error {
 	if tvEndpoint != nil {
 		defer tvEndpoint.Close()
 		options.TV = tvEndpoint.pairer
+		if a, ok := tvEndpoint.Addr().(*net.TCPAddr); ok {
+			options.TVPort = a.Port
+		}
 	}
 	if tvEndpoint != nil {
 		options.Remote = tvEndpoint.pairer.Remote
@@ -907,7 +935,9 @@ func serve() error {
 					if err != nil {
 						return cast.Media{}, err
 					}
-					return cast.Media{URL: h.URL, Type: stream.TypeOf(h.URL), Title: t.Title, Artist: t.Artist, Album: t.Album, Duration: d}, nil
+					// DLNA 与 Chromecast 固定优先使用在家地址，没填时再回退到在外地址。
+					u := h.URLWithBase(streams.PreferredHomeBase())
+					return cast.Media{URL: u, Type: stream.TypeOf(u), Title: t.Title, Artist: t.Artist, Album: t.Album, Duration: d}, nil
 				}
 				rt, err := dispatcher.Online(ctx, ref.Online)
 				if err != nil {
@@ -940,7 +970,8 @@ func serve() error {
 				if err != nil {
 					return cast.Media{}, err
 				}
-				return cast.Media{URL: h.URL, Type: stream.TypeOf(h.URL), Title: c.Title, Artist: c.Artist, Album: c.Album, Duration: d}, nil
+				u := h.URLWithBase(streams.PreferredHomeBase())
+				return cast.Media{URL: u, Type: stream.TypeOf(u), Title: c.Title, Artist: c.Artist, Album: c.Album, Duration: d}, nil
 			}}
 		go options.Cast.Run(ctx)
 	}
@@ -952,6 +983,7 @@ func serve() error {
 	}
 	go obs.Run(ctx)
 	srv := api.New(options)
+	srv.SyncStreamBases(ctx)
 	httpSrv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           srv.Handler(),

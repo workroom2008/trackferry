@@ -66,6 +66,13 @@ public sealed class NetworkRouteManager
         RouteChanged?.Invoke(this, CurrentRoute);
     }
 
+    /// <summary>这个地址现在连得上，而且就是同一台服务端。</summary>
+    public async Task<bool> ReachesAsync(string url, string serverId, CancellationToken ct = default)
+    {
+        var result = await SafeProbeAsync(url, DefaultWanProbeTimeout, ct).ConfigureAwait(false);
+        return result.Reachable && ClientPolicy.MatchesServer(serverId, result.ServerId);
+    }
+
     /// <summary>
     /// 执行内外网双地址选路。
     /// </summary>
@@ -87,7 +94,7 @@ public sealed class NetworkRouteManager
             {
                 MinClientProtocol = lanResult.MinClientProtocol;
                 SetRoute(NetworkRouteKind.LanDirect, lan, lanResult.LatencyMs,
-                    $"局域网直连 · {lanResult.LatencyMs}ms");
+                    $"在家 · {lanResult.LatencyMs}ms");
                 return CurrentRoute;
             }
         }
@@ -100,7 +107,7 @@ public sealed class NetworkRouteManager
             {
                 MinClientProtocol = wanResult.MinClientProtocol;
                 SetRoute(NetworkRouteKind.WanHttps, wan, wanResult.LatencyMs,
-                    $"公网 HTTPS · {wanResult.LatencyMs}ms");
+                    $"在外 · {wanResult.LatencyMs}ms");
                 return CurrentRoute;
             }
         }
@@ -123,7 +130,7 @@ public sealed class NetworkRouteManager
         };
         if (ClientPolicy.Quality(IsWeakNetworkSimulated, QualityKey(requestOverride), QualityKey(_config?.ManualQualityOverride),
             route, QualityKey(_config?.LanQuality ?? AudioQuality.Original)!,
-            QualityKey(_config?.WanQuality ?? AudioQuality.Standard192)!) is { } quality)
+            QualityKey(_config?.WanQuality ?? AudioQuality.High320)!) is { } quality)
             return quality switch
             {
                 "original" => AudioQuality.Original,
@@ -149,9 +156,9 @@ public sealed class NetworkRouteManager
         return CurrentRoute switch
         {
             NetworkRouteKind.LanDirect => _config?.LanQuality ?? AudioQuality.Original,
-            NetworkRouteKind.WanHttps => _config?.WanQuality ?? AudioQuality.Standard192,
+            NetworkRouteKind.WanHttps => _config?.WanQuality ?? AudioQuality.High320,
             NetworkRouteKind.SandboxOffline => AudioQuality.Original,
-            _ => AudioQuality.Standard192,
+            _ => AudioQuality.High320,
         };
     }
 

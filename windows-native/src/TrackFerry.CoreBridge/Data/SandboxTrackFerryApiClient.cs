@@ -9,6 +9,8 @@ namespace TrackFerry.CoreBridge.Data;
 public sealed class SandboxTrackFerryApiClient : ITrackFerryApiClient
 {
     private readonly List<SpeakerDevice> _speakers;
+    private readonly List<StereoPairModel> _stereoPairs = new();
+    private long _nextStereoTestId = 100;
     private readonly List<SpeakerAlarm> _alarms;
     private readonly List<AiHistoryItem> _aiHistory;
     private readonly List<CommandFlowRecord> _flows;
@@ -225,6 +227,69 @@ public sealed class SandboxTrackFerryApiClient : ITrackFerryApiClient
         await SimulateVoiceCommandAsync(deviceId, "接管测试：播放夜渡青溪", ct);
         return new ApiActionResult(true, $"已向「{spk.Name}」下发接管测试流（演示模式）。");
     }
+
+    public Task<StereoPairsOverview> GetStereoPairsAsync(CancellationToken ct = default)
+        => Task.FromResult(new StereoPairsOverview(_stereoPairs.ToList(), true));
+
+    public Task<(bool Ok, StereoPairModel? Pair, string Message)> SaveStereoPairAsync(StereoPairDraftModel draft, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(draft.LeadDeviceId) || string.IsNullOrWhiteSpace(draft.PeerDeviceId) || draft.LeadDeviceId == draft.PeerDeviceId)
+            return Task.FromResult<(bool, StereoPairModel?, string)>((false, null, "请选择两台不同的音箱。"));
+        var conflict = _stereoPairs.Any(p => p.Id != draft.Id && (p.LeadDeviceId == draft.LeadDeviceId || p.PeerDeviceId == draft.LeadDeviceId || p.LeadDeviceId == draft.PeerDeviceId || p.PeerDeviceId == draft.PeerDeviceId));
+        if (conflict)
+            return Task.FromResult<(bool, StereoPairModel?, string)>((false, null, "其中一台音箱已在其他立体声组合中。"));
+        var lead = _speakers.FirstOrDefault(s => s.DeviceId == draft.LeadDeviceId);
+        var peer = _speakers.FirstOrDefault(s => s.DeviceId == draft.PeerDeviceId);
+        var id = string.IsNullOrWhiteSpace(draft.Id) ? $"stereo-{Guid.NewGuid():N}"[..15] : draft.Id!;
+        var method = draft.PlayApi switch { "url" => "player_play_url", "music_type" => "player_play_music (MUSIC)", "music" => "player_play_music", _ => "" };
+        var saved = new StereoPairModel(
+            Id: id,
+            Name: string.IsNullOrWhiteSpace(draft.Name) ? $"{lead?.Name ?? "客厅"} 立体声" : draft.Name.Trim(),
+            LeadDeviceId: draft.LeadDeviceId,
+            PeerDeviceId: draft.PeerDeviceId,
+            PlayApi: draft.PlayApi,
+            PlayApiMethod: method,
+            Verified: draft.Verified,
+            LeadName: lead?.Name ?? draft.LeadDeviceId,
+            PeerName: peer?.Name ?? draft.PeerDeviceId,
+            LeadHardware: lead?.Hardware ?? "",
+            PeerHardware: peer?.Hardware ?? "",
+            LeadMode: lead?.Mode ?? "takeover",
+            PeerMode: peer?.Mode ?? "takeover",
+            LeadOnline: lead?.Presence == "online",
+            PeerOnline: peer?.Presence == "online");
+        var idx = _stereoPairs.FindIndex(p => p.Id == id);
+        if (idx >= 0) _stereoPairs[idx] = saved; else _stereoPairs.Add(saved);
+        return Task.FromResult<(bool, StereoPairModel?, string)>((true, saved, $"已启用「{saved.Name}」（演示模式）。"));
+    }
+
+    public Task<ApiActionResult> DeleteStereoPairAsync(string pairId, CancellationToken ct = default)
+    {
+        var removed = _stereoPairs.RemoveAll(p => p.Id == pairId) > 0;
+        return Task.FromResult(new ApiActionResult(removed, removed ? "已解散立体声组合（演示模式）。" : "找不到这个立体声组合。"));
+    }
+
+    public Task<(bool Ok, StereoTestRunModel? Run, string Message)> TestStereoPairAsync(
+        string deviceId,
+        string? peerDeviceId,
+        string playApi,
+        string source = "stereo_tone",
+        CancellationToken ct = default)
+    {
+        var spk = _speakers.FirstOrDefault(s => s.DeviceId == deviceId);
+        var id = Interlocked.Increment(ref _nextStereoTestId);
+        var run = new StereoTestRunModel(
+            Id: id,
+            DeviceId: deviceId,
+            DeviceName: spk?.Name ?? deviceId,
+            Outcome: "confirmed",
+            Detail: $"演示模式：已按 {playApi} 路线向「{spk?.Name ?? deviceId}」下发{(source == "library" ? "曲库随机歌曲" : "左右声道测试音")}。",
+            Steps: new[] { $"✓ 推送音频：{playApi}", "✓ 音箱取流：已拉取测试流" });
+        return Task.FromResult<(bool, StereoTestRunModel?, string)>((true, run, "已发送立体声专项测试（演示模式）。"));
+    }
+
+    public Task<(IReadOnlyList<StereoTestRunModel> Runs, bool StreamReady)> GetTakeoverRunsAsync(int limit = 30, CancellationToken ct = default)
+        => Task.FromResult<(IReadOnlyList<StereoTestRunModel>, bool)>((Array.Empty<StereoTestRunModel>(), true));
 
     public Task<ApiActionResult> SendSpeakerControlAsync(string deviceId, string action, int? volume = null, CancellationToken ct = default, long? positionMs = null)
     {

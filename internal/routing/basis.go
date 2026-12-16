@@ -117,7 +117,7 @@ func chose(m library.Match, all []library.Match, request string) string {
 		}
 	}
 	switch {
-	case m.Favorite:
+	case m.RecordingFavorite || m.Favorite:
 		s += "：你收藏了它"
 	case worse > 0:
 		s += fmt.Sprintf("：另外 %d 首是现场、伴奏这类版本", worse)

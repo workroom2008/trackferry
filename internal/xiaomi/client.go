@@ -98,9 +98,10 @@ type Session struct {
 
 // Error is a classified Xiaomi failure the UI can explain.
 type Error struct {
-	Kind   string // network, expired, auth, upstream, protocol
-	Detail string
-	Code   int // Xiaomi's own code, when it gave one
+	Kind      string // network, expired, auth, upstream, protocol
+	Detail    string
+	Code      int  // Xiaomi's own code, when it gave one
+	PerDevice bool // 仅针对单台音箱的远端调用失败（如离线/未送达），不应视为账号级限流
 }
 
 func (e *Error) Error() string { return e.Kind + ": " + e.Detail }
@@ -134,6 +135,17 @@ func KindOf(err error) string {
 func Hiccup(err error) bool {
 	var e *Error
 	return errors.As(err, &e) && e.Kind == KindUpstream && e.Code == 999
+}
+
+// IsPerDevice 判断错误是否仅属于单台音箱（例如 ubus 单机离线/未送达或设备拒收），
+// 观察循环据此只退避该音箱，不触发整个小米账号的全局暂停。
+func IsPerDevice(err error) bool {
+	var de *DeviceError
+	if errors.As(err, &de) {
+		return true
+	}
+	var e *Error
+	return errors.As(err, &e) && e.PerDevice
 }
 
 // NewDeviceID returns a random client device id, kept for the life of a linked account.
@@ -465,6 +477,9 @@ type Record struct {
 // An empty slice means the speaker really has no records; failures are errors, so a caller
 // never mistakes "could not read" for "nothing new".
 func (c *Client) Conversations(ctx context.Context, s Session, deviceID, hardware string, limit int) ([]Record, error) {
+	if usesMinaConversations(hardware) {
+		return c.conversationsMina(ctx, s, deviceID, limit)
+	}
 	q := url.Values{}
 	q.Set("source", "dialogu")
 	q.Set("hardware", hardware)

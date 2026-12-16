@@ -17,6 +17,7 @@ import (
 	"trackferry/internal/stream"
 	"trackferry/internal/takeover"
 	"trackferry/internal/tv"
+	"trackferry/internal/xiaomi"
 )
 
 // MusicTools connects the model's read-only lookup to the same catalog and queues as the UI.
@@ -247,6 +248,14 @@ func (m *MusicTools) submit(ctx context.Context, a musicAction) error {
 		}
 		if err = m.Streams.Ready(); err != nil {
 			return errors.New("音箱还没有可用的 NAS 取流地址")
+		}
+		// 会转 MP3 的音箱优先换成同一录音的现成 MP3，避免不必要的实时转码。
+		if track.id > 0 && xiaomi.WantsMP3(d.Hardware, d.MP3, d.MP3Off) {
+			if alt, ok := m.Router.Library.FindRecordingMP3(track.id, m.Router.Openable); ok && alt.ID != track.id {
+				if altRoute, ok := m.Router.Next(alt.ID, ""); ok {
+					track.id, route = alt.ID, altRoute
+				}
+			}
 		}
 		if a.next {
 			if err := ctx.Err(); err != nil {

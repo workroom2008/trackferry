@@ -2,7 +2,14 @@ package intent
 
 import "strings"
 
-var versionTails = []string{"唱的那个版本", "唱的版本", "的那个版本", "的版本", "唱的那首", "唱的", "那版", "的"}
+var versionTails = []string{
+	"演唱的那个版本", "演唱的版本", "演唱版本的", "演唱版的", "演唱的那首", "演唱的",
+	"唱的那个版本", "唱的版本", "唱的那首", "唱的",
+	"的那个版本", "的版本的", "的版本", "版本的", "版的", "那版", "的",
+}
+
+// switchVersionTails 仅在明确带“换成/换到/改放”等换版本动词前缀时生效，覆盖“换成刘若英版本”。
+var switchVersionTails = append(append([]string{}, versionTails...), "演唱版本", "版本")
 
 // version recognises talk about another version of the song that was just asked for:
 // "放等什么君的", "换成等什么君的版本", "换个版本". Such a sentence only means something after
@@ -39,7 +46,7 @@ func version(q string) (in Intent, ok bool) {
 		if !cut {
 			continue
 		}
-		for _, t := range versionTails {
+		for _, t := range switchVersionTails {
 			if a, cut := strings.CutSuffix(body, t); cut {
 				if a = cleanName(a); a != "" && len([]rune(a)) <= 12 && !strings.Contains(a, "的") {
 					return Intent{Kind: KindVersion, Artist: a, Follow: true}, true

@@ -134,6 +134,48 @@ func TestPlayingSettings(t *testing.T) {
 	}
 }
 
+func TestVoiceFormatSettings(t *testing.T) {
+	s, tok, _ := homeServer(t)
+	s.Library = library.New(t.TempDir(), s.Store, s.Log)
+	h := s.Handler()
+	if err := s.Store.SetDeviceMP3(context.Background(), "d1", true); err != nil {
+		t.Fatal(err)
+	}
+	rec := call(h, "GET", "/api/voice-format", tok, "")
+	if rec.Code != 200 {
+		t.Fatalf("GET /api/voice-format = %d %s", rec.Code, rec.Body)
+	}
+	var got voiceFormatOut
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Mode != library.FormatModeMP3 || len(got.MP3Speakers) != 1 || got.MP3Speakers[0].DeviceID != "d1" {
+		t.Fatalf("unexpected initial voice format: %+v", got)
+	}
+	for _, c := range []struct {
+		body string
+		code int
+	}{
+		{`{"mode":"lossless"}`, 200},
+		{`{"mode":"custom","order":["hires","lossless","mp3","aac_ogg"]}`, 200},
+		{`{"mode":"invalid"}`, 400},
+		{`{"mode":"custom","order":["mp3","mp3","lossless","hires"]}`, 400},
+		{`{"mode":"custom","order":["mp3","lossless"]}`, 400},
+	} {
+		if r := call(h, "PUT", "/api/voice-format", tok, c.body); r.Code != c.code {
+			t.Fatalf("PUT %s = %d want %d (%s)", c.body, r.Code, c.code, r.Body)
+		}
+	}
+	if p := s.Library.FormatPrefs(); p.Mode != library.FormatModeCustom || p.Order[0] != library.FormatHiRes {
+		t.Fatalf("library prefs not updated: %+v", p)
+	}
+	// 配置备份必须包含 voice.format_mode 与 voice.format_order
+	exp := call(h, "GET", "/api/config/export", tok, "")
+	if exp.Code != 200 || !strings.Contains(exp.Body.String(), `"voice.format_mode"`) || !strings.Contains(exp.Body.String(), `"voice.format_order"`) {
+		t.Fatalf("config export missing voice format settings: %d %s", exp.Code, exp.Body)
+	}
+}
+
 func TestDeviceHush(t *testing.T) {
 	s, tok, _ := homeServer(t)
 	h := s.Handler()

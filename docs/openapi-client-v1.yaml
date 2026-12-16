@@ -191,6 +191,27 @@ components:
         server_id: { type: string }
         experience:
           $ref: '#/components/schemas/PlaybackExperience'
+        network:
+          $ref: '#/components/schemas/ClientNetwork'
+
+    ClientNetwork:
+      type: object
+      description: 在家和在外地址。实时通道的 network_changed 事件内容相同。
+      properties:
+        home_url:
+          type: string
+          description: 在家地址，空为没有设置
+        away_url:
+          type: string
+          description: 可用的在外地址。空时客户端保留本机已有的，不要清除
+        away_client_ok: { type: boolean }
+        away_removed:
+          type: array
+          description: 管理员删除过的在外地址。本机存的是其中之一时才清除
+          items: { type: string }
+        can_transcode:
+          type: boolean
+          description: 能否转码。为 false 时选了较小的音质也放原文件
 
     DeviceMetaRequest:
       type: object
@@ -916,6 +937,27 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+
+  /api/client/v1/network/ack:
+    post:
+      summary: 回报本机已接收并保存的在外地址
+      tags: [Auth]
+      security:
+        - DeviceBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                away_url:
+                  type: string
+      responses:
+        '204':
+          description: 已记录同步状态
+        '401':
+          description: 未登录或设备令牌已失效
 
   /api/client/v1/me/experience:
     put:

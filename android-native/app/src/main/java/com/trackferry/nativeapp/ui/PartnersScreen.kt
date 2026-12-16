@@ -2370,7 +2370,8 @@ fun PartnersFullScreen(
                             Text(partnerNo(m.boarded), color = palette.ink3, fontSize = DesignTokens.TypeSize.dockLabel)
                         }
                         if (m.raw.firstAt.isNotBlank()) {
-                            Text("${partnerDay(m.raw.firstAt)} 上船", color = palette.ink3, fontSize = DesignTokens.TypeSize.dockLabel)
+                            val sub = if (m.raw.count > 1) "${partnerDay(m.raw.firstAt)} 上船 · 共 ${m.raw.count} 笔" else "${partnerDay(m.raw.firstAt)} 上船"
+                            Text(sub, color = palette.ink3, fontSize = DesignTokens.TypeSize.dockLabel)
                         }
                     }
                     Text(

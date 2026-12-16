@@ -112,31 +112,42 @@ func (s *Server) diagnosticsExport(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 
 	type diagDevice struct {
-		Ref          string `json:"ref"`
-		Hardware     string `json:"hardware"`
-		Model        string `json:"model,omitempty"`
-		Presence     string `json:"presence"`
-		Mode         string `json:"mode"`
-		Hush         string `json:"hush"`
-		MP3          bool   `json:"mp3"`
-		UsesMusicAPI bool   `json:"uses_music_api"`
-		CustomCover  bool   `json:"custom_cover"`
-		InAccount    bool   `json:"in_account"`
+		Ref              string `json:"ref"`
+		Hardware         string `json:"hardware"`
+		Model            string `json:"model,omitempty"`
+		Presence         string `json:"presence"`
+		Mode             string `json:"mode"`
+		Hush             string `json:"hush"`
+		MP3              bool   `json:"mp3"`
+		UsesMusicAPI     bool   `json:"uses_music_api"`
+		PlayAPILearned   string `json:"play_api_learned,omitempty"`
+		EffectivePlayAPI string `json:"effective_play_api"`
+		RoutePin         string `json:"route_pin,omitempty"`
+		RouteLearned     string `json:"route_learned,omitempty"`
+		CustomCover      bool   `json:"custom_cover"`
+		InAccount        bool   `json:"in_account"`
 	}
 	devs, _ := s.Store.Devices(ctx)
+	hwByID := make(map[string]string, len(devs))
 	dlist := make([]diagDevice, 0, len(devs))
 	for _, d := range devs {
+		hwByID[d.DeviceID] = d.Hardware
+		primaryAPI, _ := takeover.ResolvePlayAPI(d.Hardware, d.PlayAPILearned)
 		dlist = append(dlist, diagDevice{
-			Ref:          shortHash(d.DeviceID),
-			Hardware:     d.Hardware,
-			Model:        d.Model,
-			Presence:     d.Presence,
-			Mode:         d.Mode,
-			Hush:         d.Hush,
-			MP3:          xiaomi.WantsMP3(d.Hardware, d.MP3, d.MP3Off),
-			UsesMusicAPI: xiaomi.UsesMusicAPI(d.Hardware),
-			CustomCover:  d.CoverAudioID != "",
-			InAccount:    d.InAccount,
+			Ref:              shortHash(d.DeviceID),
+			Hardware:         d.Hardware,
+			Model:            d.Model,
+			Presence:         d.Presence,
+			Mode:             d.Mode,
+			Hush:             d.Hush,
+			MP3:              xiaomi.WantsMP3(d.Hardware, d.MP3, d.MP3Off),
+			UsesMusicAPI:     xiaomi.UsesMusicAPI(d.Hardware),
+			PlayAPILearned:   d.PlayAPILearned,
+			EffectivePlayAPI: xiaomi.PlayAPIMethod(primaryAPI),
+			RoutePin:         d.RoutePin,
+			RouteLearned:     d.RouteLearned,
+			CustomCover:      d.CoverAudioID != "",
+			InAccount:        d.InAccount,
 		})
 	}
 
@@ -171,6 +182,23 @@ func (s *Server) diagnosticsExport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	type diagStereo struct {
+		LeadHardware string `json:"lead_hardware"`
+		PeerHardware string `json:"peer_hardware"`
+		PlayAPI      string `json:"play_api,omitempty"`
+		Verified     bool   `json:"verified"`
+	}
+	pairs, _ := s.Store.StereoPairs(ctx)
+	stereoList := make([]diagStereo, 0, len(pairs))
+	for _, p := range pairs {
+		stereoList = append(stereoList, diagStereo{
+			LeadHardware: hwByID[p.LeadDeviceID],
+			PeerHardware: hwByID[p.PeerDeviceID],
+			PlayAPI:      p.PlayAPI,
+			Verified:     p.Verified,
+		})
+	}
+
 	var libSummary map[string]any
 	if s.Library != nil {
 		libSummary = map[string]any{
@@ -186,9 +214,74 @@ func (s *Server) diagnosticsExport(w http.ResponseWriter, r *http.Request) {
 		logs = []logx.Entry{}
 	}
 
+	streamEndpoints := map[string]any{}
+	if s.Stream != nil {
+		streamEndpoints["has_both"] = s.Stream.HasBothBases()
+		if b := s.Stream.Base(); b != "" {
+			streamEndpoints["default"] = takeover.InspectStreamURL(b)
+		}
+		if b := s.Stream.HomeBase(); b != "" {
+			streamEndpoints["home"] = takeover.InspectStreamURL(b)
+		}
+		if b := s.Stream.AwayBase(); b != "" {
+			streamEndpoints["away"] = takeover.InspectStreamURL(b)
+		}
+	}
+
+	type diagRunStep struct {
+		Step   string `json:"step"`
+		AtMS   int64  `json:"at_ms"`
+		OK     bool   `json:"ok"`
+		Detail string `json:"detail,omitempty"`
+	}
+	type diagRun struct {
+		ID         int64         `json:"id"`
+		DeviceRef  string        `json:"device_ref"`
+		Hardware   string        `json:"hardware,omitempty"`
+		Kind       string        `json:"kind"`
+		Outcome    string        `json:"outcome"`
+		DurationMS int64         `json:"duration_ms,omitempty"`
+		Detail     string        `json:"detail,omitempty"`
+		Steps      []diagRunStep `json:"steps,omitempty"`
+	}
+	recentIssues := []diagRun{}
+	if runs, rerr := s.Store.Runs(ctx, 20); rerr == nil {
+		for _, rn := range runs {
+			if rn.Outcome != store.OutcomeDispatched && rn.Outcome != store.OutcomeFailed && rn.Outcome != store.OutcomeFetched {
+				continue
+			}
+			steps := make([]diagRunStep, 0, len(rn.Steps))
+			for _, st := range rn.Steps {
+				steps = append(steps, diagRunStep{
+					Step:   st.Step,
+					AtMS:   st.AtMS,
+					OK:     st.OK,
+					Detail: logx.SanitizeText(st.Detail),
+				})
+			}
+			var dur int64
+			if rn.FinishedMS > rn.StartedMS {
+				dur = rn.FinishedMS - rn.StartedMS
+			}
+			recentIssues = append(recentIssues, diagRun{
+				ID:         rn.ID,
+				DeviceRef:  shortHash(rn.DeviceID),
+				Hardware:   hwByID[rn.DeviceID],
+				Kind:       rn.Kind,
+				Outcome:    rn.Outcome,
+				DurationMS: dur,
+				Detail:     logx.SanitizeText(rn.Detail),
+				Steps:      steps,
+			})
+			if len(recentIssues) >= 10 {
+				break
+			}
+		}
+	}
+
 	report := map[string]any{
 		"generated_at": now.UTC().Format(time.RFC3339),
-		"notice":       "已自动脱敏：不包含账号密码、令牌、Cookie、Subsonic 地址与用户名、取流令牌及语音对话原文。",
+		"notice":       "已自动脱敏：不包含账号密码、令牌、Cookie、Subsonic 地址与用户名、取流令牌、家庭地址及语音对话原文。",
 		"runtime": map[string]any{
 			"version":    s.Build.Version,
 			"commit":     s.Build.Commit,
@@ -199,10 +292,13 @@ func (s *Server) diagnosticsExport(w http.ResponseWriter, r *http.Request) {
 			"ffmpeg":     s.Stream != nil && s.Stream.FFmpeg(),
 			"started_at": s.Boot.StartedAt.UTC().Format(time.RFC3339),
 		},
-		"devices":  dlist,
-		"library":  libSummary,
-		"subsonic": subList,
-		"logs":     logs,
+		"stream_endpoints":       streamEndpoints,
+		"devices":                dlist,
+		"stereo_pairs":           stereoList,
+		"recent_takeover_issues": recentIssues,
+		"library":                libSummary,
+		"subsonic":               subList,
+		"logs":                   logs,
 	}
 
 	filename := fmt.Sprintf("trackferry-diagnostics-%s.json", now.Format("20060102-150405"))
@@ -328,6 +424,8 @@ var portableSettings = map[string]func(string) bool{
 	},
 	"library.fill":             onOff,
 	"library.folder":           onOff,
+	library.SettingFormatMode:  library.ValidFormatMode,
+	library.SettingFormatOrder: library.ValidFormatOrderSetting,
 	CastMP3Setting:             func(v string) bool { return v == "" || v == "1" },
 	"online.quality":           func(v string) bool { return v == string(online.Standard) || v == string(online.High) },
 	SettingCache:               func(v string) bool { n, err := strconv.Atoi(v); return err == nil && space.Valid(n) },
@@ -706,6 +804,9 @@ func (s *Server) configImport(w http.ResponseWriter, r *http.Request) {
 		if err := s.Store.SetSettings(ctx, safeSettings); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "写入设置失败："+err.Error())
 			return
+		}
+		if s.Library != nil {
+			s.Library.SetFormatPrefs(library.LoadFormatPrefs(ctx, s.Store))
 		}
 		for _, dp := range devPatches {
 			if dp.mode != "" {

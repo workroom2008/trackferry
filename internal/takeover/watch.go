@@ -166,9 +166,11 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 		if ctx.Err() != nil {
 			return false
 		}
-		err := e.playURL(ctx, r.req.DeviceID, r.req.Hardware, n.URL, r.req.AudioID)
+		n = n.via(r.route) // 这首换过线路时，接着用取得到的那条
+		api := r.curPlayAPI()
+		err := e.playURLWithAPI(ctx, r.req.DeviceID, r.req.Hardware, api, n.URL, r.req.AudioID)
 		for i := 0; !seek && err != nil && i < 3 && e.sleep(ctx, time.Duration(i+1)*400*time.Millisecond) == nil; i++ {
-			err = e.playURL(ctx, r.req.DeviceID, r.req.Hardware, n.URL, r.req.AudioID)
+			err = e.playURLWithAPI(ctx, r.req.DeviceID, r.req.Hardware, api, n.URL, r.req.AudioID)
 		}
 		if err != nil && !seek {
 			r.step(StepResume, false, describe(err))
@@ -225,7 +227,7 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 		n, start, err := t.Resume(r.ctx, from)
 		if err != nil { // a format that only starts at its beginning
 			start = 0
-			n = Track{URL: t.URL, Lost: t.Lost}
+			n = Track{URL: t.URL, Route: t.Route, AltURL: t.AltURL, AltRoute: t.AltRoute, Lost: t.Lost}
 		}
 		if !put(r.ctx, n, start, false) {
 			return false
@@ -392,7 +394,22 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 			case h.Control != "", h.Audio:
 				yield, talkedUntil = true, time.Time{}
 			default:
-				byUser, yield = false, false
+				// 用户明确暂停或已让位给小爱播放其他音频时，普通对话（如“关灯”“几点了”）
+				// 不应清除暂停态，也不能在回复完后把已暂停的歌重新放起来。
+				if byUser || yield {
+					continue
+				}
+				// 机身按键早已手动暂停后再说闲话也不应唤醒续播；
+				// 若是播放中刚被小爱唤醒打断（状态轮询略早于对话记录），h.At 会贴近或早于 pausedAt。
+				if !sounding && talkedUntil.IsZero() && !pausedAt.IsZero() {
+					ref := h.At
+					if ref.IsZero() {
+						ref = e.now()
+					}
+					if ref.Sub(pausedAt) > 5*time.Second {
+						continue
+					}
+				}
 				if !h.Quiet {
 					r.step(StepTalked, true, "")
 				}
@@ -522,7 +539,7 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 
 // foreign reports that the speaker plays something that is certainly not ours.
 func (r *runner) foreign(p xiaomi.PlayStatus) bool {
-	return foreignWith(r.req.Hardware, r.req.AudioID, p)
+	return p.Playing() && r.usesMusicAPI() && p.AudioID != "" && p.AudioID != xiaomi.EffectiveAudioID(r.req.AudioID)
 }
 
 func foreign(hardware string, p xiaomi.PlayStatus) bool {

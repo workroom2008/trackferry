@@ -47,6 +47,7 @@ type Fetch struct {
 // Handle is one registered stream.
 type Handle struct {
 	URL      string
+	Path     string // "/stream/<token>.<ext>"，可拼接不同线路前缀生成新 URL
 	Label    string
 	Duration time.Duration // play length when known (the tone), else 0
 
@@ -240,9 +241,23 @@ func (it *item) claimFill() bool {
 }
 
 // Server registers and serves streams.
+// URLWithBase 使用指定的基地址拼接该流的取流链接（同一令牌可无缝切换在家/在外线路）。
+func (h *Handle) URLWithBase(base string) string {
+	if h == nil {
+		return ""
+	}
+	b := strings.TrimRight(strings.TrimSpace(base), "/")
+	if b == "" || h.Path == "" {
+		return h.URL
+	}
+	return b + h.Path
+}
+
 type Server struct {
 	baseMu   sync.RWMutex
-	base     string // public base URL the speakers can reach, e.g. http://10.0.0.2:18561
+	base     string // 兼容旧单地址，或当前默认取歌地址
+	homeBase string // 在家（局域网）地址
+	awayBase string // 在外（公网）地址（仅当取歌路径可用时非空）
 	musicDir string
 	Log      *slog.Logger // optional: one line per speaker request (never the token)
 	// Remote opens songs that are not files: those whose name starts with one of RemotePrefixes
@@ -261,8 +276,10 @@ type Server struct {
 	items   map[string]*item
 	indexes indexes
 
-	toneOnce sync.Once
-	tone     []byte
+	toneOnce       sync.Once
+	tone           []byte
+	stereoToneOnce sync.Once
+	stereoTone     []byte
 }
 
 // New returns a Server. base must be reachable from the speakers.
@@ -278,11 +295,90 @@ func (s *Server) SetBase(v string) {
 	s.baseMu.Unlock()
 }
 
+// SetBases 同步设置在家、在外与默认基地址。
+func (s *Server) SetBases(home, away, fallback string) {
+	clean := func(v string) string { return strings.TrimRight(strings.TrimSpace(v), "/") }
+	h, a, fb := clean(home), clean(away), clean(fallback)
+	if fb == "" {
+		if h != "" {
+			fb = h
+		} else {
+			fb = a
+		}
+	}
+	s.baseMu.Lock()
+	s.homeBase, s.awayBase, s.base = h, a, fb
+	s.baseMu.Unlock()
+}
+
 // Base reports the address currently handed to speakers.
 func (s *Server) Base() string {
 	s.baseMu.RLock()
 	defer s.baseMu.RUnlock()
-	return s.base
+	if s.base != "" {
+		return s.base
+	}
+	if s.homeBase != "" {
+		return s.homeBase
+	}
+	return s.awayBase
+}
+
+// HomeBase 返回在家地址（未配置时为空）。
+func (s *Server) HomeBase() string {
+	s.baseMu.RLock()
+	defer s.baseMu.RUnlock()
+	return s.homeBase
+}
+
+// AwayBase 返回可供音箱取歌的在外地址（未配置或取歌路径不可用时为空）。
+func (s *Server) AwayBase() string {
+	s.baseMu.RLock()
+	defer s.baseMu.RUnlock()
+	return s.awayBase
+}
+
+// PreferredHomeBase 优先返回在家地址，供局域网投放（DLNA / Chromecast）使用；未设在家地址时回退到默认或在外地址。
+func (s *Server) PreferredHomeBase() string {
+	s.baseMu.RLock()
+	defer s.baseMu.RUnlock()
+	if s.homeBase != "" {
+		return s.homeBase
+	}
+	if s.base != "" {
+		return s.base
+	}
+	return s.awayBase
+}
+
+// HasBothBases 报告是否同时配置了可用的在家与在外取歌地址。
+func (s *Server) HasBothBases() bool {
+	s.baseMu.RLock()
+	defer s.baseMu.RUnlock()
+	return s.homeBase != "" && s.awayBase != "" && s.homeBase != s.awayBase
+}
+
+// BaseFor 按线路名返回取流基地址："home" / "away" / ""。
+func (s *Server) BaseFor(route string) string {
+	s.baseMu.RLock()
+	defer s.baseMu.RUnlock()
+	switch route {
+	case "home":
+		if s.homeBase != "" {
+			return s.homeBase
+		}
+	case "away":
+		if s.awayBase != "" {
+			return s.awayBase
+		}
+	}
+	if s.homeBase != "" {
+		return s.homeBase
+	}
+	if s.base != "" {
+		return s.base
+	}
+	return s.awayBase
 }
 
 // ErrNoBaseURL means public_base_url is not configured, so speakers cannot reach us.
@@ -307,7 +403,8 @@ func (s *Server) register(it *item, ext string) (*Handle, error) {
 	crand.Read(b)
 	tok := hex.EncodeToString(b)
 	// Some firmware picks the decoder from the URL's extension.
-	it.h.URL = s.Base() + "/stream/" + tok + ext
+	it.h.Path = "/stream/" + tok + ext
+	it.h.URL = s.Base() + it.h.Path
 	it.h.it, it.h.srv = it, s
 	it.h.fetched = make(chan struct{})
 	it.h.restarted = make(chan struct{})
@@ -330,10 +427,30 @@ const ToneLength = 20 * time.Second
 //go:embed tone.m4a
 var toneM4A []byte
 
+//go:embed stereo_tone.m4a
+var stereoToneM4A []byte
+
 // Tone registers the built-in test tone: a gentle chime, ToneLength long, as WAV.
 func (s *Server) Tone() (*Handle, error) {
 	s.toneOnce.Do(func() { s.tone = chime() })
 	return s.register(&item{h: &Handle{Label: "提示音", Duration: ToneLength}, data: s.tone, ctype: "audio/wav", name: "trackferry-tone.wav"}, ".wav")
+}
+
+// StereoToneLength 是立体声左右声道测试音的时长（两轮 6 秒：先左、再右、后合奏）。
+const StereoToneLength = 12 * time.Second
+
+// StereoTone 注册双声道立体声测试音（WAV）：前 2 秒左声道、中 2 秒右声道、后 2 秒双声道合奏，循环两轮。
+func (s *Server) StereoTone() (*Handle, error) {
+	s.stereoToneOnce.Do(func() { s.stereoTone = stereoChime() })
+	return s.register(&item{h: &Handle{Label: "立体声测试音（左→右→双声道）", Duration: StereoToneLength}, data: s.stereoTone, ctype: "audio/wav", name: "trackferry-stereo-test.wav"}, ".wav")
+}
+
+// StereoToneFor 根据机型返回立体声测试音；不支持 WAV 的型号使用同源 12 秒双声道 AAC（.m4a）。
+func (s *Server) StereoToneFor(noWAV bool) (*Handle, error) {
+	if noWAV && len(stereoToneM4A) > 0 {
+		return s.register(&item{h: &Handle{Label: "立体声测试音（左→右→双声道）", Duration: StereoToneLength}, data: stereoToneM4A, ctype: "audio/mp4", name: "trackferry-stereo-test.m4a"}, ".m4a")
+	}
+	return s.StereoTone()
 }
 
 // ToneFor 根据机型返回合适的内置提示音：不支持 WAV 的带屏型号返回轻量化 AAC（.m4a），其余返回 WAV。
@@ -879,6 +996,65 @@ func chime() []byte {
 	binary.Write(&b, le, uint16(16))
 	b.WriteString("data")
 	binary.Write(&b, le, uint32(n*2))
+	binary.Write(&b, le, pcm)
+	return b.Bytes()
+}
+
+// stereoChime 生成 12 秒 16-bit 双声道立体声测试 WAV（22.05 kHz）：
+// 每轮 6 秒：0-2s 仅左声道（C5→E5→G5）、2-4s 仅右声道（D5→F#5→A5）、4-6s 左右合奏，重复两轮，方便辨听双边出声与声道分离。
+func stereoChime() []byte {
+	const rate, secs, channels = 22050, 12, 2
+	frames := rate * secs
+	pcm := make([]int16, frames*channels)
+	addNote := func(frameStart int, freq float64, durFrames int, leftGain, rightGain float64) {
+		for i := 0; i < durFrames && frameStart+i < frames; i++ {
+			t := float64(i) / rate
+			env := math.Min(1, t/0.015) * math.Exp(-3.2*t) * 0.34
+			val := math.Sin(2*math.Pi*freq*t) * env * math.MaxInt16
+			idx := (frameStart + i) * channels
+			if leftGain > 0 {
+				s := float64(pcm[idx]) + val*leftGain
+				pcm[idx] = int16(max(-math.MaxInt16, min(math.MaxInt16, s)))
+			}
+			if rightGain > 0 {
+				s := float64(pcm[idx+1]) + val*rightGain
+				pcm[idx+1] = int16(max(-math.MaxInt16, min(math.MaxInt16, s)))
+			}
+		}
+	}
+	leftNotes := []float64{523.25, 659.25, 783.99}  // C5, E5, G5
+	rightNotes := []float64{587.33, 739.99, 880.00} // D5, F#5, A5
+	bothNotes := []float64{523.25, 659.25, 783.99}
+	for cycle := 0; cycle < secs; cycle += 6 {
+		base := cycle * rate
+		// 0-2s：仅左声道
+		for k, f := range leftNotes {
+			addNote(base+k*rate/2, f, rate*3/4, 1, 0)
+		}
+		// 2-4s：仅右声道
+		for k, f := range rightNotes {
+			addNote(base+2*rate+k*rate/2, f, rate*3/4, 0, 1)
+		}
+		// 4-6s：左右双声道合奏
+		for _, f := range bothNotes {
+			addNote(base+4*rate, f, rate*3/2, 0.75, 0.75)
+		}
+	}
+	dataBytes := uint32(len(pcm) * 2)
+	var b bytes.Buffer
+	le := binary.LittleEndian
+	b.WriteString("RIFF")
+	binary.Write(&b, le, uint32(36)+dataBytes)
+	b.WriteString("WAVEfmt ")
+	binary.Write(&b, le, uint32(16))
+	binary.Write(&b, le, uint16(1))               // PCM
+	binary.Write(&b, le, uint16(channels))        // stereo
+	binary.Write(&b, le, uint32(rate))            // sample rate
+	binary.Write(&b, le, uint32(rate*channels*2)) // byte rate
+	binary.Write(&b, le, uint16(channels*2))      // block align
+	binary.Write(&b, le, uint16(16))              // bits per sample
+	b.WriteString("data")
+	binary.Write(&b, le, dataBytes)
 	binary.Write(&b, le, pcm)
 	return b.Bytes()
 }

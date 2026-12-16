@@ -26,6 +26,15 @@ export interface TVCommand extends QueueScope { action: 'load' | 'insert' | 'pla
 export interface TVResult { id: string; state: 'pending' | 'done' | 'failed' | 'superseded'; message?: string }
 
 export interface HomeStatus { enabled: boolean; has_token: boolean; connected: number }
+export type VoiceFormatMode = 'mp3' | 'lossless' | 'custom';
+export type VoiceFormatKind = 'mp3' | 'lossless' | 'aac_ogg' | 'hires';
+
+export interface VoiceFormatPrefs {
+  mode: VoiceFormatMode;
+  order: VoiceFormatKind[];
+  mp3_speakers: { device_id: string; name: string }[];
+}
+
 export interface Playing { single: boolean; pool: 'library' | 'favorites'; hours: number }
 export type Hush = 'normal' | 'strong' | 'wait';
 /** How speakers are listened to: how often Xiaomi is asked what they heard. */
@@ -112,6 +121,39 @@ export interface HereListed { id: number; online?: string; ref?: string; source?
 
 export type Mode = 'off' | 'observe' | 'takeover';
 
+export type RoutePin = '' | 'home' | 'away';
+
+export type StereoPlayAPI = '' | 'url' | 'music_type' | 'music';
+
+export interface StereoPair {
+  id: string;
+  name: string;
+  lead_device_id: string;
+  peer_device_id: string;
+  play_api: StereoPlayAPI;
+  play_api_method?: string;
+  verified: boolean;
+  lead_name: string;
+  peer_name: string;
+  lead_hardware: string;
+  peer_hardware: string;
+  lead_mode: Mode;
+  peer_mode: Mode;
+  lead_online: boolean;
+  peer_online: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StereoPairDraft {
+  id?: string;
+  name: string;
+  lead_device_id: string;
+  peer_device_id: string;
+  play_api: Exclude<StereoPlayAPI, ''>;
+  verified: boolean;
+}
+
 export interface Device {
   device_id: string;
   name: string;
@@ -121,6 +163,10 @@ export interface Device {
   miot_did: string;
   presence: string;
   mode: Mode;
+  route_pin?: RoutePin;
+  route_learned?: 'home' | 'away' | '';
+  play_api_learned?: 'music' | 'url' | '';
+  has_both_routes?: boolean;
   first_seen_at: string;
   last_seen_at: string;
   in_account: boolean;
@@ -440,6 +486,57 @@ export interface MediaView { kind: MediaKind; name: string; linked: boolean; rea
 export type MediaStep = 'address' | 'connect' | 'signin' | 'library';
 export interface MediaReport { ok: boolean; steps: { name: MediaStep; ok: boolean; detail?: string; ms: number }[]; error?: string; server?: MediaView }
 export interface FeiniuInfo { feiniu: Feiniu; suggested: string; use?: LibrarySources }
+export type NetworkRoute = 'home' | 'away';
+
+export interface NetworkDeviceStatus {
+  id: string;
+  name: string;
+  platform: string;
+  app_version?: string;
+  status: 'ready' | 'need_open' | 'need_update';
+  synced_away_url?: string;
+  last_seen_at?: string;
+}
+
+export interface NetworkState {
+  home_url: string;
+  away_url: string;
+  away_client_ok: boolean;
+  away_stream_ok: boolean;
+  away_verified: boolean;
+  has_both: boolean;
+  current_route: NetworkRoute;
+  can_transcode: boolean;
+  can_edit: boolean;
+  using_away: boolean;
+  /** 新地址还没验证时，各设备仍在用的旧地址 */
+  away_in_use?: string;
+  prefill_away?: string;
+  suggest_home_url?: string;
+  ip_changed_url?: string;
+  devices?: NetworkDeviceStatus[];
+}
+
+export interface NetworkCheckResult {
+  url: string;
+  status: 'both_ok' | 'stream_only' | 'client_only' | 'other_service' | 'unreachable';
+  client_ok: boolean;
+  stream_ok: boolean;
+  other_service?: boolean;
+  insecure_http?: boolean;
+  can_save: boolean;
+  needs_verify?: boolean;
+  message: string;
+  detail?: string;
+  ms: number;
+}
+
+export interface NetworkVerifyStart {
+  id: string;
+  verify_url: string;
+  expires_at: string;
+}
+
 export interface PublicURL { url: string; ok: boolean; from: '' | 'page' | 'config'; config: string }
 export interface PublicURLCheck { url: string; ok: boolean; why?: 'unreachable' | 'other' | 'status'; status?: number; detail?: string; ms: number }
 
@@ -881,7 +978,7 @@ export const api = {
   renameTV: (id: string, name: string) => request<TVDevice>('PUT', `/api/tv/devices/${encodeURIComponent(id)}`, { name }),
   revokeTV: (id: string) => request<void>('DELETE', `/api/tv/devices/${encodeURIComponent(id)}`),
   update: () => request<UpdateStatus>('GET', '/api/update'),
-  funding: () => request<Funding>('GET', '/api/about/funding'),
+  funding: (refresh = false) => request<Funding>('GET', refresh ? '/api/about/funding?refresh=1' : '/api/about/funding', undefined, undefined, refresh ? 'no-store' : undefined),
   checkUpdate: () => request<UpdateStatus>('POST', '/api/update'),
   updateProxy: (proxy: string) => request<UpdateStatus>('PUT', '/api/update/proxy', { proxy }),
   installUpdate: () => request<UpdateStatus>('POST', '/api/update/install'),
@@ -897,6 +994,14 @@ export const api = {
   setPublicURL: (url: string) => request<PublicURL>('PUT', '/api/public-url', { url }),
   clearPublicURL: () => request<PublicURL>('PUT', '/api/public-url', { empty: true }),
   checkPublicURL: (url: string) => request<PublicURLCheck>('POST', '/api/public-url/check', { url }),
+  network: () => request<NetworkState>('GET', '/api/network'),
+  checkNetwork: (url: string) => request<NetworkCheckResult>('POST', '/api/network/check', { url }),
+  startNetworkVerify: (url: string) => request<NetworkVerifyStart>('POST', '/api/network/verify/start', { url }),
+  networkVerifyStatus: (id: string) => request<{ verified: boolean; stream_ok: boolean; expired: boolean }>('GET', `/api/network/verify-status/${encodeURIComponent(id)}`),
+  saveHomeURL: (url: string, empty = false) => request<NetworkState>('PUT', '/api/network/home', empty ? { empty: true } : { url }),
+  saveAwayURL: (payload: { url: string; client_ok?: boolean; stream_ok?: boolean; verified?: boolean; verify_id?: string; allow_http?: boolean; force_unverified?: boolean }) =>
+    request<NetworkState>('PUT', '/api/network/away', payload),
+  deleteAwayURL: () => request<NetworkState>('DELETE', '/api/network/away'),
   login: (password: string, remember: boolean, username?: string) => request('POST', '/api/login', { ...(username ? { username } : {}), password, remember }),
   logout: () => request('POST', '/api/logout'),
   changePassword: (current: string, next: string) => request('PUT', '/api/me/password', { current, new: next }),
@@ -1040,10 +1145,13 @@ export const api = {
   homeToken: () => request<{ token: string }>('POST', '/api/home/token'),
   setHush: (id: string, hush: Hush) => request<Device>('PATCH', `/api/devices/${encodeURIComponent(id)}`, { hush }),
   setMP3: (id: string, mp3: boolean) => request<Device>('PATCH', `/api/devices/${encodeURIComponent(id)}`, { mp3 }),
+  setRoutePin: (id: string, route_pin: RoutePin) => request<Device>('PATCH', `/api/devices/${encodeURIComponent(id)}`, { route_pin }),
   play: (id: string, what: Sendable, signal?: AbortSignal) => request<TakeoverRun & { took?: string }>('POST', `/api/devices/${encodeURIComponent(id)}/play`, what, signal),
   queueSong: (id: string, what: Single, where: 'next' | 'last', signal?: AbortSignal) => request<{ queued?: boolean }>('POST', `/api/devices/${encodeURIComponent(id)}/play`, { ...what, [where]: true }, signal),
   playing: () => request<Playing>('GET', '/api/playing'),
   setPlaying: (p: Partial<Playing>) => request<Playing>('PUT', '/api/playing', p),
+  voiceFormat: () => request<VoiceFormatPrefs>('GET', '/api/voice-format'),
+  setVoiceFormat: (p: { mode?: VoiceFormatMode; order?: VoiceFormatKind[] }) => request<VoiceFormatPrefs>('PUT', '/api/voice-format', p),
   listening: () => request<Listening>('GET', '/api/listening'),
   setListening: (p: Partial<Omit<Listening, 'clock'>>) => request<Listening>('PUT', '/api/listening', p),
   me: () => request<{ name: string }>('GET', '/api/me'),
@@ -1100,6 +1208,11 @@ export const api = {
   testAlarm: (id: number) => request<{ ok: boolean }>('POST', `/api/alarms/${id}/test`),
   stopAlarm: (id: number) => request<{ stopped: boolean }>('POST', `/api/alarms/${id}/stop`),
   snoozeAlarm: (id: number) => request<{ ok: boolean }>('POST', `/api/alarms/${id}/snooze`),
+  stereoPairs: () => request<{ pairs: StereoPair[]; stream_ready: boolean }>('GET', '/api/stereo'),
+  saveStereoPair: (draft: StereoPairDraft) => request<{ pair: StereoPair }>('POST', '/api/stereo', draft),
+  deleteStereoPair: (id: string) => request<{ ok: boolean }>('DELETE', `/api/stereo/${encodeURIComponent(id)}`),
+  testStereoPair: (req: { device_id: string; peer_device_id?: string; play_api: Exclude<StereoPlayAPI, ''>; source: 'stereo_tone' | 'library' }) =>
+    request<TakeoverRun>('POST', '/api/stereo/test', req),
 };
 
 export function captchaURL(rev: number) {

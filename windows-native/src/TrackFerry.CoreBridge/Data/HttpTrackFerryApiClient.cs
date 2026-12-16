@@ -30,6 +30,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
     public event EventHandler<CommandFlowRecord>? LiveFlowReceived;
     public event EventHandler<string>? TokenRevoked;
     public event EventHandler? ExperienceChanged;
+    public event EventHandler<ServerAddresses>? NetworkChanged;
     public bool HomeControlAllowed { get; set; } = true;
 
     private void CheckMode(HttpResponseMessage response, string body)
@@ -48,7 +49,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
     {
         if (HomeControlAllowed) return true;
         var route = path.Split('?')[0];
-        return route is "/api/client/v1/me" or "/api/client/v1/me/experience" or "/api/client/v1/logout"
+        return route is "/api/client/v1/me" or "/api/client/v1/me/experience" or "/api/client/v1/network/ack" or "/api/client/v1/logout"
             or "/api/client/v1/update" or "/api/client/v1/update/app" or "/api/client/v1/update/app/file"
             or "/api/me" or "/api/me/password" or "/api/me/devices" or "/api/tech" or "/api/versions"
             or "/api/here" or "/api/comments" or "/api/charts" or "/api/about/funding" or "/api/lists"
@@ -99,6 +100,22 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         _serverOrigin = ServerAuthGuard.TryParseOrigin(BaseUrl);
         _bearerToken = string.IsNullOrWhiteSpace(bearerToken) ? null : bearerToken.Trim();
         Interlocked.Exchange(ref _revocationNotified, 0);
+    }
+
+    /// <summary>
+    /// 在家/在外线路切换时仅更新生效地址并保留当前设备令牌，返回地址是否实际发生变化。
+    /// </summary>
+    public bool UpdateBaseUrl(string baseUrl)
+    {
+        var normalized = (baseUrl ?? string.Empty).Trim().TrimEnd('/');
+        if (string.IsNullOrWhiteSpace(normalized) || string.Equals(BaseUrl, normalized, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        BaseUrl = normalized;
+        _serverOrigin = ServerAuthGuard.TryParseOrigin(BaseUrl);
+        Interlocked.Exchange(ref _revocationNotified, 0);
+        return true;
     }
 
     private string Url(string path) => $"{BaseUrl}{path}";
@@ -415,6 +432,175 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
 
     public Task<ApiActionResult> TestSpeakerTakeoverAsync(string deviceId, CancellationToken ct = default)
         => SendJsonAsync(HttpMethod.Post, $"/api/devices/{Uri.EscapeDataString(deviceId)}/takeover-test", new { source = "tone" }, "已发起接管测试。", ct);
+
+    public async Task<StereoPairsOverview> GetStereoPairsAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            using var doc = await GetJsonAsync("/api/stereo", ct);
+            if (doc is null) return new StereoPairsOverview(Array.Empty<StereoPairModel>(), true);
+            var root = doc.RootElement;
+            var list = new List<StereoPairModel>();
+            if (root.TryGetProperty("pairs", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in arr.EnumerateArray())
+                {
+                    var parsed = ParseStereoPair(item);
+                    if (parsed is not null) list.Add(parsed);
+                }
+            }
+            var ready = !root.TryGetProperty("stream_ready", out var readyEl) || readyEl.ValueKind != JsonValueKind.False;
+            return new StereoPairsOverview(list, ready);
+        }
+        catch
+        {
+            return new StereoPairsOverview(Array.Empty<StereoPairModel>(), true);
+        }
+    }
+
+    public async Task<(bool Ok, StereoPairModel? Pair, string Message)> SaveStereoPairAsync(StereoPairDraftModel draft, CancellationToken ct = default)
+    {
+        var payload = new Dictionary<string, object>
+        {
+            ["name"] = draft.Name,
+            ["lead_device_id"] = draft.LeadDeviceId,
+            ["peer_device_id"] = draft.PeerDeviceId,
+            ["play_api"] = draft.PlayApi,
+            ["verified"] = draft.Verified,
+        };
+        if (!string.IsNullOrWhiteSpace(draft.Id))
+        {
+            payload["id"] = draft.Id;
+        }
+        var (ok, doc, err) = await SendJsonWithBodyAsync(HttpMethod.Post, "/api/stereo", payload, ct);
+        using (doc)
+        {
+            if (!ok) return (false, null, err);
+            StereoPairModel? saved = null;
+            if (doc is not null && doc.RootElement.TryGetProperty("pair", out var pairEl) && pairEl.ValueKind == JsonValueKind.Object)
+            {
+                saved = ParseStereoPair(pairEl);
+            }
+            return (true, saved, $"已保存立体声组合「{saved?.Name ?? draft.Name}」。");
+        }
+    }
+
+    public Task<ApiActionResult> DeleteStereoPairAsync(string pairId, CancellationToken ct = default)
+        => SendJsonAsync(HttpMethod.Delete, $"/api/stereo/{Uri.EscapeDataString(pairId)}", null, "已解散立体声组合，两台音箱恢复独立接管。", ct);
+
+    public async Task<(bool Ok, StereoTestRunModel? Run, string Message)> TestStereoPairAsync(
+        string deviceId,
+        string? peerDeviceId,
+        string playApi,
+        string source = "stereo_tone",
+        CancellationToken ct = default)
+    {
+        var payload = new Dictionary<string, object>
+        {
+            ["device_id"] = deviceId,
+            ["play_api"] = playApi,
+            ["source"] = string.IsNullOrWhiteSpace(source) ? "stereo_tone" : source,
+        };
+        if (!string.IsNullOrWhiteSpace(peerDeviceId))
+        {
+            payload["peer_device_id"] = peerDeviceId;
+        }
+        var (ok, doc, err) = await SendJsonWithBodyAsync(HttpMethod.Post, "/api/stereo/test", payload, ct);
+        using (doc)
+        {
+            if (!ok) return (false, null, err);
+            var run = doc is not null ? ParseStereoTestRun(doc.RootElement) : null;
+            return (true, run, "已发送立体声专项测试音。");
+        }
+    }
+
+    public async Task<(IReadOnlyList<StereoTestRunModel> Runs, bool StreamReady)> GetTakeoverRunsAsync(int limit = 30, CancellationToken ct = default)
+    {
+        try
+        {
+            using var doc = await GetJsonAsync($"/api/takeover/runs?limit={Math.Clamp(limit, 1, 100)}", ct);
+            if (doc is null) return (Array.Empty<StereoTestRunModel>(), true);
+            var root = doc.RootElement;
+            var list = new List<StereoTestRunModel>();
+            if (root.TryGetProperty("runs", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in arr.EnumerateArray())
+                {
+                    list.Add(ParseStereoTestRun(item));
+                }
+            }
+            var ready = !root.TryGetProperty("stream_ready", out var readyEl) || readyEl.ValueKind != JsonValueKind.False;
+            return (list, ready);
+        }
+        catch
+        {
+            return (Array.Empty<StereoTestRunModel>(), true);
+        }
+    }
+
+    private static StereoPairModel? ParseStereoPair(JsonElement item)
+    {
+        var id = GetString(item, "id");
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        var leadId = GetString(item, "lead_device_id") ?? "";
+        var peerId = GetString(item, "peer_device_id") ?? "";
+        return new StereoPairModel(
+            Id: id,
+            Name: GetString(item, "name") ?? "立体声组合",
+            LeadDeviceId: leadId,
+            PeerDeviceId: peerId,
+            PlayApi: GetString(item, "play_api") ?? "",
+            PlayApiMethod: GetString(item, "play_api_method") ?? "",
+            Verified: GetBool(item, "verified"),
+            LeadName: GetString(item, "lead_name") ?? leadId,
+            PeerName: GetString(item, "peer_name") ?? peerId,
+            LeadHardware: GetString(item, "lead_hardware") ?? "",
+            PeerHardware: GetString(item, "peer_hardware") ?? "",
+            LeadMode: GetString(item, "lead_mode") ?? "",
+            PeerMode: GetString(item, "peer_mode") ?? "",
+            LeadOnline: GetBool(item, "lead_online"),
+            PeerOnline: GetBool(item, "peer_online"));
+    }
+
+    private static StereoTestRunModel ParseStereoTestRun(JsonElement item)
+    {
+        var steps = new List<string>();
+        if (item.TryGetProperty("steps", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var st in arr.EnumerateArray())
+            {
+                var stepCode = GetString(st, "step") ?? "";
+                var stepLabel = stepCode switch
+                {
+                    "status" => "读取状态",
+                    "mute" => "静音",
+                    "stop1" => "停止小爱",
+                    "stop2" => "再停一次",
+                    "wait" => "等小爱说完",
+                    "play" => "推送音频",
+                    "fetched" => "音箱取流",
+                    "foreign" => "小爱抢回，再停",
+                    "replay" => "重新推送",
+                    "confirmed" => "确认在播",
+                    "restore" => "恢复音量",
+                    "cancelled" => "被新口令取代",
+                    "ended" => "放完",
+                    _ => stepCode
+                };
+                var detail = GetString(st, "detail") ?? "";
+                var ok = !st.TryGetProperty("ok", out var okEl) || okEl.ValueKind != JsonValueKind.False;
+                var prefix = ok ? "✓" : "✕";
+                steps.Add(string.IsNullOrWhiteSpace(detail) ? $"{prefix} {stepLabel}" : $"{prefix} {stepLabel}：{detail}");
+            }
+        }
+        return new StereoTestRunModel(
+            Id: GetLong(item, "id"),
+            DeviceId: GetString(item, "device_id") ?? "",
+            DeviceName: GetString(item, "device_name") ?? "",
+            Outcome: GetString(item, "outcome") ?? "running",
+            Detail: GetString(item, "detail") ?? "",
+            Steps: steps);
+    }
 
     public Task<ApiActionResult> SendSpeakerControlAsync(string deviceId, string action, int? volume = null, CancellationToken ct = default, long? positionMs = null)
     {
@@ -1448,6 +1634,11 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         {
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
+            if (eventName == "network_changed")
+            {
+                if (root.ValueKind == JsonValueKind.Object) NetworkChanged?.Invoke(this, ServerAddresses.Parse(root));
+                return;
+            }
             if (eventName == "update")
             {
                 if (root.Deserialize<NativeUpdateStatus>() is { } status) NativeUpdateReceived?.Invoke(this, status);
@@ -2310,21 +2501,41 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         var mediaServers = new List<MediaServerStatus>();
         using (var doc = tLibServers.Result)
         {
-            if (doc is not null && doc.RootElement.TryGetProperty("libraries", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            if (doc is not null)
             {
-                foreach (var m in arr.EnumerateArray())
+                var enabledMap = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+                if (doc.RootElement.TryGetProperty("sources", out var srcObj) &&
+                    srcObj.ValueKind == JsonValueKind.Object &&
+                    srcObj.TryGetProperty("servers", out var srvStates) &&
+                    srvStates.ValueKind == JsonValueKind.Array)
                 {
-                    mediaServers.Add(new MediaServerStatus(
-                        GetString(m, "kind") ?? "",
-                        GetString(m, "name") ?? "",
-                        GetBool(m, "linked"),
-                        GetBool(m, "ready"),
-                        GetString(m, "url") ?? "",
-                        GetString(m, "user") ?? "",
-                        GetBool(m, "key"),
-                        GetString(m, "server_name") ?? "",
-                        GetString(m, "server_version") ?? "",
-                        GetString(m, "error")));
+                    foreach (var st in srvStates.EnumerateArray())
+                    {
+                        var sk = GetString(st, "kind") ?? "";
+                        if (!string.IsNullOrEmpty(sk)) enabledMap[sk] = GetBool(st, "on");
+                    }
+                }
+                if (doc.RootElement.TryGetProperty("libraries", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var m in arr.EnumerateArray())
+                    {
+                        var kind = GetString(m, "kind") ?? "";
+                        var linked = GetBool(m, "linked");
+                        var ready = GetBool(m, "ready");
+                        var enabled = enabledMap.TryGetValue(kind, out var on) ? on : (linked && ready);
+                        mediaServers.Add(new MediaServerStatus(
+                            kind,
+                            GetString(m, "name") ?? "",
+                            linked,
+                            ready,
+                            GetString(m, "url") ?? "",
+                            GetString(m, "user") ?? "",
+                            GetBool(m, "key"),
+                            GetString(m, "server_name") ?? "",
+                            GetString(m, "server_version") ?? "",
+                            GetString(m, "error"),
+                            enabled));
+                    }
                 }
             }
         }
@@ -2865,12 +3076,39 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
     public Task<ApiActionResult> UnlinkFeiniuAsync(CancellationToken ct = default)
         => SendJsonAsync(HttpMethod.Delete, "/api/feiniu", null, "已断开飞牛音乐连接。", ct);
 
-    public Task<ApiActionResult> LinkMediaServerAsync(string kind, string url, string user, string? password = null, string? apiKey = null, CancellationToken ct = default)
+    public async Task<ApiActionResult> LinkMediaServerAsync(string kind, string url, string user, string? password = null, string? apiKey = null, CancellationToken ct = default)
     {
         object body = !string.IsNullOrWhiteSpace(apiKey)
             ? new { url = url.Trim(), user = user.Trim(), key = apiKey.Trim() }
             : new { url = url.Trim(), user = user.Trim(), password = password ?? "" };
-        return SendJsonAsync(HttpMethod.Post, $"/api/library/servers/{Uri.EscapeDataString(kind.ToLowerInvariant())}", body, $"已连接 {kind} 曲库服务器。", ct);
+        var (ok, doc, err) = await SendJsonWithBodyAsync(HttpMethod.Post, $"/api/library/servers/{Uri.EscapeDataString(kind.ToLowerInvariant())}", body, ct);
+        if (!ok) return new ApiActionResult(false, err);
+        if (doc is not null)
+        {
+            using (doc)
+            {
+                if (doc.RootElement.TryGetProperty("report", out var rep) && rep.ValueKind == JsonValueKind.Object)
+                {
+                    if (!GetBool(rep, "ok"))
+                    {
+                        var repErr = GetString(rep, "error");
+                        if (string.IsNullOrWhiteSpace(repErr) && rep.TryGetProperty("steps", out var steps) && steps.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var st in steps.EnumerateArray())
+                            {
+                                if (!GetBool(st, "ok"))
+                                {
+                                    repErr = GetString(st, "detail");
+                                    if (!string.IsNullOrWhiteSpace(repErr)) break;
+                                }
+                            }
+                        }
+                        return new ApiActionResult(false, string.IsNullOrWhiteSpace(repErr) ? $"连接 {kind} 未通过，请检查地址与账号。" : repErr);
+                    }
+                }
+            }
+        }
+        return new ApiActionResult(true, $"已连接 {kind} 曲库服务器。");
     }
 
     public Task<ApiActionResult> UnlinkMediaServerAsync(string kind, CancellationToken ct = default)
@@ -3766,13 +4004,138 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                 return new ClientMeInfo(user, new ClientCanInfo(false, false, Array.Empty<string>(), "none"), "unconfirmed");
             ExperienceKnown |= mode != "legacy";
             if (mode == "local_player") { allAlarms = false; alarmDevs.Clear(); }
+            var addresses = new ServerAddresses("", "", Array.Empty<string>());
+            var netTranscode = true;
+            if (root.TryGetProperty("network", out var netEl) && netEl.ValueKind == JsonValueKind.Object)
+            {
+                addresses = ServerAddresses.Parse(netEl);
+                if (netEl.TryGetProperty("can_transcode", out var tcEl) && tcEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    netTranscode = tcEl.GetBoolean();
+            }
             return new ClientMeInfo(user, new ClientCanInfo(settings, allAlarms, alarmDevs, manageLists),
-                mode, state is { } valid && GetBool(valid, "can_change_mode"), server.Length > 0 ? server : ExpectedServerId);
+                mode, state is { } valid && GetBool(valid, "can_change_mode"), server.Length > 0 ? server : ExpectedServerId,
+                addresses.Home, addresses.Away, netTranscode, addresses.AwayRemoved);
         }
         catch
         {
             return ClientMeInfo.Unconfirmed;
         }
+    }
+
+    public async Task<bool> AckNetworkSyncAsync(string awayUrl, CancellationToken ct = default)
+    {
+        try
+        {
+            var (ok, _, _) = await SendJsonWithBodyAsync(HttpMethod.Post, "/api/client/v1/network/ack",
+                new { away_url = (awayUrl ?? "").Trim().TrimEnd('/') }, ct).ConfigureAwait(false);
+            return ok;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public async Task<(bool CanSave, string Url, bool ClientOk, bool StreamOk, bool InsecureHttp, string Status, string Message)> CheckNetworkAsync(string url, CancellationToken ct = default)
+    {
+        var (ok, doc, err) = await SendJsonWithBodyAsync(HttpMethod.Post, "/api/network/check", new { url }, ct).ConfigureAwait(false);
+        if (!ok || doc is null)
+        {
+            return (false, url, false, false, false, "error", err ?? "检测失败");
+        }
+        using (doc)
+        {
+            var r = doc.RootElement;
+            return (
+                GetBool(r, "can_save"),
+                GetString(r, "url") ?? url,
+                GetBool(r, "client_ok"),
+                GetBool(r, "stream_ok"),
+                GetBool(r, "insecure_http"),
+                GetString(r, "status") ?? "unreachable",
+                GetString(r, "message") ?? "检测完成"
+            );
+        }
+    }
+
+    public async Task<ApiActionResult> SaveAwayUrlAsync(string url, bool clientOk, bool streamOk, bool verified, bool allowHttp, bool forceUnverified = false, string? verifyId = null, CancellationToken ct = default)
+    {
+        var (ok, doc, err) = await SendJsonWithBodyAsync(HttpMethod.Put, "/api/network/away", new
+        {
+            url,
+            client_ok = clientOk,
+            stream_ok = streamOk,
+            verified,
+            allow_http = allowHttp,
+            force_unverified = forceUnverified,
+            verify_id = verifyId ?? ""
+        }, ct).ConfigureAwait(false);
+        if (!ok) return new(false, string.IsNullOrWhiteSpace(err) ? "保存在外地址失败" : err);
+        using (doc)
+        {
+            if (doc is not null)
+            {
+                var r = doc.RootElement;
+                if (!string.IsNullOrEmpty(GetString(r, "away_in_use")))
+                    return new(true, "新网址还没验证，各设备先继续用原来的。");
+                if (!GetBool(r, "away_verified"))
+                    return new(true, "已记下新网址（还没验证），从外网打开一次后会自动生效。");
+                var resClient = GetBool(r, "away_client_ok");
+                var resStream = GetBool(r, "away_stream_ok");
+                if (!resClient && resStream)
+                    return new(true, "已保存：这个网址只开放了取歌路径（可供外地音箱取流），手机和电脑暂不能直接连接。");
+                var canTranscode = !r.TryGetProperty("can_transcode", out var can) || can.ValueKind != JsonValueKind.False;
+                if (resClient && !resStream)
+                    return new(true, canTranscode
+                        ? "已保存：手机和电脑在外面可用，会自动切换；音箱取歌路径暂不可用。"
+                        : "已保存：手机和电脑在外面可用（现在转不了码，在外放原文件）；音箱取歌路径暂不可用。");
+                if (!canTranscode)
+                    return new(true, "设好了，会自动切换。现在转不了码，在外也放原文件，比较费流量。");
+            }
+        }
+        return new(true, "设好了：在家听原文件，在外最高 320k，会自动切换。");
+    }
+
+    public async Task<NetworkState?> GetNetworkStateAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            using var doc = await GetJsonAsync("/api/network", ct).ConfigureAwait(false);
+            if (doc is null) return null;
+            var r = doc.RootElement;
+            var devices = new List<(string, string)>();
+            if (r.TryGetProperty("devices", out var list) && list.ValueKind == JsonValueKind.Array)
+                foreach (var d in list.EnumerateArray()) devices.Add((GetString(d, "name") ?? "", GetString(d, "status") ?? ""));
+            return new NetworkState(GetString(r, "away_url") ?? "", GetBool(r, "away_verified"), GetString(r, "away_in_use") ?? "",
+                !r.TryGetProperty("can_transcode", out var can) || can.ValueKind != JsonValueKind.False, devices);
+        }
+        catch when (!ct.IsCancellationRequested) { return null; }
+    }
+
+    public async Task<NetworkVerification?> StartNetworkVerifyAsync(string url, CancellationToken ct = default)
+    {
+        var (ok, doc, _) = await SendJsonWithBodyAsync(HttpMethod.Post, "/api/network/verify/start", new { url }, ct).ConfigureAwait(false);
+        using (doc)
+        {
+            return ok && doc is not null && GetString(doc.RootElement, "id") is { Length: > 0 } id && GetString(doc.RootElement, "verify_url") is { Length: > 0 } link
+                ? new NetworkVerification(id, link) : null;
+        }
+    }
+
+    public async Task<(bool Verified, bool Expired)> PollNetworkVerifyAsync(string id, CancellationToken ct = default)
+    {
+        try
+        {
+            using var doc = await GetJsonAsync($"/api/network/verify-status/{Uri.EscapeDataString(id)}", ct).ConfigureAwait(false);
+            return doc is null ? (false, false) : (GetBool(doc.RootElement, "verified"), GetBool(doc.RootElement, "expired"));
+        }
+        catch when (!ct.IsCancellationRequested) { return (false, false); }
+    }
+
+    public async Task<ApiActionResult> DeleteAwayUrlAsync(CancellationToken ct = default)
+    {
+        var (ok, _, err) = await SendJsonWithBodyAsync(HttpMethod.Delete, "/api/network/away", null, ct).ConfigureAwait(false);
+        return ok ? new(true, "已删除在外地址") : new(false, err ?? "删除在外地址失败");
     }
 
     public async Task<IReadOnlyList<UserDeviceEntry>> GetMyDevicesAsync(CancellationToken ct = default)

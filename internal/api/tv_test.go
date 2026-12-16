@@ -240,7 +240,22 @@ func TestTVPairingScopeAndRevocation(t *testing.T) {
 	check(web, "GET", "/api/devices", token, "", 401)
 	check(television, "GET", "/api/devices", token, "", 404)
 	check(television, "GET", tvAPI+"/cover/demo", token, "", 404)
-	req := httptest.NewRequest("GET", tvAPI+"/audio?track=1", nil)
+	check(television, "GET", tvAPI+"/network", "", "", 401)
+	_ = s.Store.SetSettings(context.Background(), map[string]string{
+		SettingHomeURL:      "http://192.168.1.10:18561",
+		SettingAwayURL:      "https://music.example.com",
+		SettingAwayClientOK: "1",
+		SettingAwayVerified: "1",
+	})
+	tvNet := check(television, "GET", tvAPI+"/network", token, "", 200)
+	if !strings.Contains(tvNet.Body.String(), "https://music.example.com") || !strings.Contains(tvNet.Body.String(), "192.168.1.10") {
+		t.Fatalf("tv /network missing urls: %s", tvNet.Body.String())
+	}
+	tvInfo := check(television, "GET", tvAPI+"/info", "", "", 200)
+	if strings.Contains(tvInfo.Body.String(), "music.example.com") || strings.Contains(tvInfo.Body.String(), "192.168.1.10") {
+		t.Fatalf("tv /info leaked addresses: %s", tvInfo.Body.String())
+	}
+	req := httptest.NewRequest("GET", tvAPI+"/audio?track=1&quality=320", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Range", "bytes=0-6")
 	part := httptest.NewRecorder()

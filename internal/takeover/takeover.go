@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -45,6 +46,9 @@ type Speaker interface {
 // Track is what to play.
 type Track struct {
 	URL       string
+	Route     string // "" (单地址) | "home" | "away"
+	AltURL    string // 双地址且音箱为自动模式时，3 秒未取流切换的另一条线路地址
+	AltRoute  string // 备选线路名："home" | "away"
 	Label     string
 	Fetched   <-chan struct{} // closed when the speaker requests the stream
 	Restarted <-chan struct{} // closed when the speaker requests it from the start again (looping); optional
@@ -59,6 +63,8 @@ type Track struct {
 	Seekable bool
 	// MP3: a lossless song that reaches the speaker converted to 320k MP3.
 	MP3 bool
+	// AltPrepare 在首次从在家无损切到在外线路时按需准备 320k MP3 省流版本；可选。
+	AltPrepare func(ctx context.Context) (Track, bool)
 }
 
 // Request is one takeover.
@@ -80,6 +86,9 @@ type Request struct {
 	Answer int // characters Xiao AI says
 	// AudioID 为可选的带屏默认封面 audio_id；空时回退到 xiaomi.OurAudioID。
 	AudioID string
+	// ForcePlayAPI 为专项测试指定的固定推流接口（url | music_type | music）；
+	// 设置后不自动切换备选接口，也不覆盖单机的自动学习记录。
+	ForcePlayAPI string
 	// Handoff must stop its own stream if playback cannot be confirmed.
 	Handoff bool
 	// Ended is called once the run is over; optional.
@@ -352,12 +361,34 @@ type runner struct {
 	elapsed   time.Duration
 	elapsedAt time.Time // when elapsed was read off the clock
 	phase     string
-	held      bool // the song does not sound
+	held      bool   // the song does not sound
+	route     string // 音箱来取歌的线路，单地址时为空
+	playAPI   string // 本次接管当前生效的推流接口（music | url）
 	player    *xiaomi.PlayStatus
 
 	saving bool // a write of the progress is on its way
 	dirty  bool // and there is more to write
 	closed bool // the final write has been made
+}
+
+func (r *runner) setPlayAPI(api string) {
+	r.mu.Lock()
+	r.playAPI = api
+	r.mu.Unlock()
+}
+
+func (r *runner) curPlayAPI() string {
+	r.mu.Lock()
+	api := r.playAPI
+	r.mu.Unlock()
+	if api == "" {
+		return xiaomi.DefaultPlayAPI(r.req.Hardware)
+	}
+	return api
+}
+
+func (r *runner) usesMusicAPI() bool {
+	return xiaomi.UsesMusicAPIFor(r.curPlayAPI())
 }
 
 func (r *runner) step(name string, ok bool, detail string) {
@@ -516,6 +547,41 @@ func (e *Engine) execute(ctx context.Context, req Request, run *store.TakeoverRu
 	}
 	dev := req.DeviceID
 	bg := context.WithoutCancel(ctx)
+	playAPILearned := ""
+	stereoPlayAPI := ""
+	stereoPeerID := ""
+	devMP3 := xiaomi.NoFLAC(req.Hardware)
+	if e.st != nil {
+		if dv, derr := e.st.Device(bg, dev); derr == nil {
+			if req.AudioID == "" && dv.CoverAudioID != "" {
+				req.AudioID = dv.CoverAudioID
+			}
+			playAPILearned = dv.PlayAPILearned
+			devMP3 = xiaomi.WantsMP3(req.Hardware, dv.MP3, dv.MP3Off)
+		}
+		if pair, ok, perr := e.st.StereoPairForDevice(bg, dev); perr == nil && ok && pair.Active() && pair.LeadDeviceID == dev && xiaomi.ValidPlayAPI(pair.PlayAPI) {
+			stereoPlayAPI = pair.PlayAPI
+			stereoPeerID = pair.PeerDeviceID
+		}
+	}
+	forcedAPI := xiaomi.ValidPlayAPI(req.ForcePlayAPI)
+	var primaryAPI, altAPI string
+	switch {
+	case forcedAPI:
+		primaryAPI = req.ForcePlayAPI
+		altAPI = ""
+	case stereoPlayAPI != "":
+		// 立体声组合由用户专项实测并锁定路线，正式播放严格遵守该接口，不悄悄回退以免只响单边。
+		primaryAPI = stereoPlayAPI
+		altAPI = ""
+	default:
+		primaryAPI, altAPI = ResolvePlayAPI(req.Hardware, playAPILearned)
+	}
+	r.setPlayAPI(primaryAPI)
+	// 若主箱属于已确认的立体声组合（且非专项测试），顺手停掉副箱可能残留的旧接管，避免双机打架。
+	if stereoPeerID != "" && !forcedAPI {
+		e.Release(stereoPeerID)
+	}
 
 	// 1. Mute, remembering the volume to come back to, and stop: all at once, because every
 	// call may take a speaker a second. The restore is deferred before anything can fail.
@@ -647,41 +713,166 @@ func (e *Engine) execute(ctx context.Context, req Request, run *store.TakeoverRu
 			}
 		}()
 	}
+	curURL := req.Track.URL
+	curRoute := req.Track.Route
+	curAPI := primaryAPI
+	switchedAPI := false
+	hardRefusal := false
+	canSwitchAPI := e.canSwitchAPI() && !forcedAPI && altAPI != ""
+	type playCandidate struct {
+		api   string
+		url   string
+		route string
+	}
+	var fallbackCandidates []playCandidate
+	if req.Track.AltURL != "" {
+		fallbackCandidates = append(fallbackCandidates, playCandidate{api: primaryAPI, url: req.Track.AltURL, route: req.Track.AltRoute})
+	}
+	if canSwitchAPI {
+		if req.Track.URL != "" {
+			fallbackCandidates = append(fallbackCandidates, playCandidate{api: altAPI, url: req.Track.URL, route: req.Track.Route})
+		}
+		if req.Track.AltURL != "" {
+			fallbackCandidates = append(fallbackCandidates, playCandidate{api: altAPI, url: req.Track.AltURL, route: req.Track.AltRoute})
+		}
+	}
+	tried := map[string]bool{}
+	markTried := func(api, u string) {
+		tried[api+"\x00"+u] = true
+	}
+	nextCandidate := func() (playCandidate, bool) {
+		for _, c := range fallbackCandidates {
+			if !tried[c.api+"\x00"+c.url] {
+				return c, true
+			}
+		}
+		return playCandidate{}, false
+	}
+	var attempts []PushAttempt
+	recordAttempt := func(api, route string, prof URLProfile, err error) {
+		markTried(api, curURL)
+		attempts = append(attempts, PushAttempt{
+			API:        api,
+			Route:      route,
+			Profile:    prof,
+			OK:         err == nil,
+			DeviceCode: deviceErrorCode(err),
+			ErrText:    describe(err),
+		})
+	}
 	push := func(name string) error {
-		err := e.playURL(ctx, dev, req.Hardware, req.Track.URL, req.AudioID)
-		for i := 0; err != nil && ctx.Err() == nil && i < 2; i++ {
+		prof := InspectStreamURL(curURL)
+		err := e.playURLWithAPI(ctx, dev, req.Hardware, curAPI, curURL, req.AudioID)
+		recordAttempt(curAPI, curRoute, prof, err)
+		// 音箱直接拒收（如返回 -32768）时立刻改用互补接口，不等超时。
+		if err != nil && ctx.Err() == nil && canSwitchAPI && !switchedAPI {
+			if code := deviceErrorCode(err); code != 0 {
+				r.step(name, false, fmt.Sprintf("%s 音箱拒收（%d），自动改用 %s", xiaomi.PlayAPIMethod(curAPI), code, xiaomi.PlayAPIMethod(altAPI)))
+				curAPI = altAPI
+				switchedAPI = true
+				hardRefusal = true
+				r.setPlayAPI(curAPI)
+				err = e.playURLWithAPI(ctx, dev, req.Hardware, curAPI, curURL, req.AudioID)
+				recordAttempt(curAPI, curRoute, prof, err)
+			}
+		}
+		for i := 0; err != nil && ctx.Err() == nil && i < 2 && deviceErrorCode(err) == 0; i++ {
 			r.step(name, false, describe(err)+"，再试")
 			if e.sleep(ctx, 300*time.Millisecond) != nil {
 				break
 			}
-			err = e.playURL(ctx, dev, req.Hardware, req.Track.URL, req.AudioID)
+			err = e.playURLWithAPI(ctx, dev, req.Hardware, curAPI, curURL, req.AudioID)
+			recordAttempt(curAPI, curRoute, prof, err)
 		}
-		r.step(name, err == nil, describe(err))
+		r.step(name, err == nil, pushStepDetail(curAPI, curRoute, prof, err))
 		return err
 	}
 	if err := push(StepPlay); err != nil {
 		if cancelled() {
 			return
 		}
-		finish(store.OutcomeFailed, "推送播放失败："+describe(err))
+		prof := InspectStreamURL(curURL)
+		e.log.Warn("接管　推送播放指令失败",
+			"音箱型号", req.Hardware,
+			"种类", req.Kind,
+			"协议", prof.Scheme,
+			"地址类型", prof.HostKind,
+			"端口", prof.Port,
+			"音频后缀", prof.Ext,
+			"接口", xiaomi.PlayAPIMethod(curAPI),
+			"原因", describe(err))
+		finish(store.OutcomeFailed, fmt.Sprintf("推送播放失败（%s）：%s", xiaomi.PlayAPIMethod(curAPI), describe(err)))
 		return EndUnplayed
 	}
 
 	// 4. Guard.
-	musicAPI := xiaomi.UsesMusicAPI(req.Hardware)
 	deadline := e.now().Add(e.timing.Guard)
 	var fetchedAt time.Time
 	left := false
 	replays := 0
 	pushed := e.now()
+	pollCount := 0
+	var lastStatus *xiaomi.PlayStatus
+	var lastStatusErr error
 	fast := e.timing.Poll / 2 // until it sounds: the mute lifts that much sooner
 	tick := time.NewTimer(fast)
 	defer tick.Stop()
 	fetched := req.Track.Fetched
+	altPrepared := false
+	var altTrack *Track // 换到在外线路时另备的流；音箱最后取的是不是它，接管后再定
+	ensureAltTrack := func() {
+		if altPrepared || req.Track.AltPrepare == nil {
+			return
+		}
+		altPrepared = true
+		if prepared, ok := req.Track.AltPrepare(ctx); ok && prepared.URL != "" {
+			oldAlt := req.Track.AltURL
+			req.Track.AltURL = prepared.URL
+			for i := range fallbackCandidates {
+				if fallbackCandidates[i].url == oldAlt {
+					fallbackCandidates[i].url = prepared.URL
+				}
+			}
+			// 合并新旧流句柄的取流信号：无论音箱取了旧流还是新转码流都能立刻感知
+			origFetched := fetched
+			newFetched := prepared.Fetched
+			merged := make(chan struct{})
+			go func() {
+				select {
+				case <-origFetched:
+				case <-newFetched:
+				case <-ctx.Done():
+					return
+				}
+				close(merged)
+			}()
+			fetched = merged
+			altTrack = &prepared
+		}
+	}
 	onFetched := func() {
 		fetched = nil
 		fetchedAt = e.now()
-		r.step(StepFetched, true, "")
+		if switchedAPI {
+			r.step(StepFetched, true, fmt.Sprintf("经 %s 取流成功", xiaomi.PlayAPIMethod(curAPI)))
+			e.log.Info("接管　自动切换推流接口成功",
+				"音箱型号", req.Hardware,
+				"原接口", xiaomi.PlayAPIMethod(primaryAPI),
+				"生效接口", xiaomi.PlayAPIMethod(curAPI),
+				"硬拒收触发", hardRefusal)
+		} else {
+			r.step(StepFetched, true, "")
+		}
+		if curRoute != "" {
+			r.route = curRoute
+			routeUsed := curRoute
+			wasSwitched := req.Track.Route != "" && curRoute != req.Track.Route
+			go recordSpeakerRouteOutcome(bg, e.st, dev, routeUsed, wasSwitched)
+		}
+		if canSwitchAPI && stereoPlayAPI == "" {
+			apiUsed, apiSwitched, wasHard := curAPI, curAPI != primaryAPI, hardRefusal
+			go recordPlayAPIOutcome(bg, e.st, dev, req.Hardware, apiUsed, apiSwitched, wasHard)
+		}
 	}
 	// The stream is being pulled: do not keep the user waiting on a status that is late.
 	statusOrUnmute := func() (p xiaomi.PlayStatus, err error) {
@@ -742,38 +933,75 @@ guard:
 			restore()
 		}
 		p, err := statusOrUnmute()
+		pollCount++
 		if err != nil {
-			continue
+			lastStatusErr = err
+		} else {
+			cp := p
+			lastStatus = &cp
+			lastStatusErr = nil
 		}
-		expectedAudioID := xiaomi.EffectiveAudioID(req.AudioID)
-		foreign := p.Playing() && musicAPI && p.AudioID != "" && p.AudioID != expectedAudioID
-		if foreign {
-			if replays >= e.timing.MaxReplays {
-				r.step(StepForeign, false, "小爱反复抢回播放，放弃")
-				if cancelled() {
+		if err == nil {
+			expectedAudioID := xiaomi.EffectiveAudioID(req.AudioID)
+			foreign := p.Playing() && r.usesMusicAPI() && p.AudioID != "" && p.AudioID != expectedAudioID
+			if foreign {
+				if replays >= e.timing.MaxReplays {
+					r.step(StepForeign, false, "小爱反复抢回播放，放弃")
+					if cancelled() {
+						return
+					}
+					finish(store.OutcomeFailed, "小爱的播放列表反复抢回音箱")
 					return
 				}
-				finish(store.OutcomeFailed, "小爱的播放列表反复抢回音箱")
-				return
-			}
-			replays++
-			r.stop(StepForeign)
-			if err := push(StepReplay); err != nil {
+				replays++
+				r.stop(StepForeign)
+				if err := push(StepReplay); err != nil {
+					continue
+				}
+				pushed = e.now()
+				confirmed, r.phase = false, ""
+				e.setWatching(dev, heard, false)
 				continue
 			}
-			pushed = e.now()
-			confirmed, r.phase = false, ""
-			e.setWatching(dev, heard, false)
-			continue
 		}
-		// Accepted, but the speaker neither came for it nor plays anything: it got lost.
-		if fetched != nil && !p.Playing() && replays < e.timing.MaxReplays && e.now().Sub(pushed) >= e.timing.Guard*3/8 {
+		// Accepted, but the speaker neither came for it nor plays anything: try remaining (API, route) combinations first.
+		cand, hasCand := nextCandidate()
+		canRetry := hasCand || replays < e.timing.MaxReplays
+		if fetched != nil && (err != nil || !p.Playing()) && canRetry && e.now().Sub(pushed) >= e.timing.Guard*3/8 {
 			replays++
+			if hasCand {
+				if cand.route == store.RouteAway {
+					ensureAltTrack()
+					if refreshed, ok := nextCandidate(); ok {
+						cand = refreshed
+					}
+				}
+				prevAPI := curAPI
+				prevURL := curURL
+				curAPI = cand.api
+				curURL = cand.url
+				curRoute = cand.route
+				if curAPI != primaryAPI {
+					switchedAPI = true
+				}
+				r.setPlayAPI(curAPI)
+				switch {
+				case curAPI != prevAPI && curURL != prevURL:
+					r.step(StepReplay, true, fmt.Sprintf("%s 未收到取流，自动改用 %s 并切换线路重试", xiaomi.PlayAPIMethod(prevAPI), xiaomi.PlayAPIMethod(curAPI)))
+				case curAPI != prevAPI:
+					r.step(StepReplay, true, fmt.Sprintf("%s 未收到取流，自动改用 %s 重试", xiaomi.PlayAPIMethod(prevAPI), xiaomi.PlayAPIMethod(curAPI)))
+				default:
+					r.step(StepReplay, true, "未收到取流，换另一条线路重发")
+				}
+				if leftTime := deadline.Sub(e.now()); leftTime < e.timing.Guard/2 {
+					deadline = e.now().Add(e.timing.Guard / 2)
+				}
+			}
 			push(StepReplay)
 			pushed = e.now()
 			continue
 		}
-		if !confirmed && !fetchedAt.IsZero() && p.Playing() {
+		if err == nil && !confirmed && !fetchedAt.IsZero() && p.Playing() {
 			confirmed, r.phase = true, phasePlaying
 			e.setWatching(dev, heard, true) // buttons work from here on
 			r.step(StepConfirmed, true, fmt.Sprintf("播放中，进度 %d ms", p.Position))
@@ -794,7 +1022,50 @@ guard:
 			return EndOther
 		}
 	default:
-		finish(store.OutcomeDispatched, "播放指令已受理，音箱没有来取流")
+		primaryProf := InspectStreamURL(req.Track.URL)
+		var altProf *URLProfile
+		if req.Track.AltURL != "" {
+			ap := InspectStreamURL(req.Track.AltURL)
+			altProf = &ap
+		}
+		triedAltRoute := req.Track.AltRoute != "" && slices.ContainsFunc(attempts, func(a PushAttempt) bool { return a.Route == req.Track.AltRoute })
+		diag := DiagnoseNoFetch(NoFetchInput{
+			Hardware:       req.Hardware,
+			Kind:           req.Kind,
+			Hush:           e.style(dev),
+			MP3:            devMP3,
+			PrimaryProfile: primaryProf,
+			AltProfile:     altProf,
+			SwitchedRoute:  triedAltRoute,
+			Attempts:       attempts,
+			PollCount:      pollCount,
+			LastStatus:     lastStatus,
+			LastStatusErr:  lastStatusErr,
+			Released:       left,
+		})
+		if !left {
+			hushName := e.style(dev)
+			if hushName == "" {
+				hushName = "normal"
+			}
+			e.log.Warn("接管　音箱未取流诊断",
+				"音箱型号", req.Hardware,
+				"种类", req.Kind,
+				"音频后缀", primaryProf.Ext,
+				"协议", primaryProf.Scheme,
+				"地址类型", primaryProf.HostKind,
+				"端口", primaryProf.Port,
+				"双地址切换", triedAltRoute,
+				"尝试接口", diag.TriedAPIs,
+				"推送记录", diag.AttemptLog,
+				"回读次数", pollCount,
+				"末次状态", diag.StatusSnap,
+				"压住小爱", hushName,
+				"转MP3", devMP3,
+				"诊断判断", diag.Summary,
+				"排查建议", strings.Join(diag.Suggestions, " | "))
+		}
+		finish(store.OutcomeDispatched, diag.Detail)
 		if left {
 			return EndOther
 		}
@@ -802,6 +1073,9 @@ guard:
 		return EndUnplayed
 	}
 	e.setWatching(dev, heard, true)
+	r.mu.Lock()
+	r.req.Track, r.route = playingTrack(req.Track, altTrack, curURL, r.route)
+	r.mu.Unlock()
 	how = r.watch(fetchedAt, heard, seeks)
 	if how == EndPlayed {
 		report(PlaybackFinished)

@@ -165,7 +165,7 @@ function Card({ m, onPick }: { m: Mate; onPick: (m: Mate) => void }) {
         <span className="pt-card-who">
           <b>{m.name}</b>
           <small><i data-tier={m.tier.key}>{m.tier.name}</i>{m.boarded <= FOUNDERS && <i data-founder>元老</i>}<span className="num">{no(m.boarded)}</span></small>
-          {m.first_at && <span className="pt-card-at num">{day(m.first_at)} 上船</span>}
+          {m.first_at && <span className="pt-card-at num">{day(m.first_at)} 上船{(m.count ?? 1) > 1 ? ` · 共 ${m.count} 笔` : ''}</span>}
         </span>
         <em className="num">{fen(m.amount)}</em>
         {m.message && <q>{m.message}</q>}
@@ -203,7 +203,7 @@ function Pass({ m, of, onClose }: { m: Mate; of: number; onClose: () => void }) 
 
 /** 同路人: everyone who tipped, given the room they deserve. */
 export function Partners({ navigate, backLabel = '设置' }: { navigate: (p: Place) => void; backLabel?: string }) {
-  const { f, failed } = useFunding();
+  const { f, failed } = useFunding(true);
   const [q, setQ] = useState('');
   const [by, setBy] = useState<'amount' | 'boarded'>('amount');
   const [page, setPage] = useState(1);

@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using TrackFerry.CoreBridge.Data;
 using TrackFerry.CoreBridge.Models;
 using Xunit;
@@ -374,11 +377,13 @@ public sealed class TrackFerryApiClientTests
         // P3: handoff 含 target_type 与 items
         Assert.True(await repo.HandoffToRemoteAsync(OutputTargetKind.AndroidTv, "tv-1", tracks, 0, TimeSpan.FromSeconds(15)));
         Assert.False(await repo.HandoffToRemoteAsync(OutputTargetKind.AndroidTv, "unconfirmed", tracks, 0, TimeSpan.Zero));
-        // P4: comments 读 items[] 且传 tab=new
+        // P4: comments 读 items[] 且传 tab=new；在线曲目传 title/artist 且去掉 online: 前缀
         var cmt = await repo.GetCommentsAsync("1", "第一首", "林渡", "new", 0);
         Assert.True(cmt.HasMore);
         Assert.Single(cmt.Items);
         Assert.Equal("太好听了", cmt.Items[0].Content);
+        var onlineCmt = await repo.GetCommentsAsync("online:netease:123", "晴天", "周杰伦", "hot", 0);
+        Assert.Single(onlineCmt.Items);
         // P5: 已收藏曲目取消收藏发 DELETE
         var favAfter = await repo.ToggleFavoriteAsync("1");
         Assert.False(favAfter);
@@ -422,5 +427,172 @@ public sealed class TrackFerryApiClientTests
             && key.GetString() == "subsonic-test:disc:7/track+2");
         Assert.Contains(recorded, r => r.Method == "DELETE" && r.Path == "/api/client/v1/favorites");
         Assert.Contains(recorded, r => r.Method == "GET" && r.Path.Contains("/api/client/v1/comments?") && r.Path.Contains("tab=new"));
+        Assert.Contains(recorded, r => r.Method == "GET"
+            && r.Path.Contains("/api/client/v1/comments?")
+            && r.Path.Contains("title=%E6%99%B4%E5%A4%A9")
+            && r.Path.Contains("artist=%E5%91%A8%E6%9D%B0%E4%BC%A6")
+            && r.Path.Contains("online=netease%3A123")
+            && !r.Path.Contains("online=online%3A"));
+    }
+
+    [Fact]
+    public async Task StereoPairsApi_RoundTripAndSandboxWorks()
+    {
+        using var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        var baseUrl = $"http://127.0.0.1:{port}";
+        var recorded = new List<(string Method, string Path, string Body)>();
+
+        using var listener = new HttpListener();
+        listener.Prefixes.Add(baseUrl + "/");
+        listener.Start();
+
+        var cts = new CancellationTokenSource();
+        var serverTask = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await listener.GetContextAsync(); }
+                catch { break; }
+
+                var method = ctx.Request.HttpMethod;
+                var path = ctx.Request.RawUrl ?? "/";
+                using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                var body = await reader.ReadToEndAsync();
+                recorded.Add((method, path, body));
+
+                var status = 200;
+                var json = "{}";
+                if (method == "GET" && path == "/api/stereo")
+                {
+                    json = """{"pairs":[{"id":"sp-1","name":"客厅立体声","lead_device_id":"d1","peer_device_id":"d2","play_api":"url","play_api_method":"player_play_url","verified":true,"lead_name":"客厅左","peer_name":"客厅右","lead_hardware":"LX06","peer_hardware":"LX06","lead_mode":"takeover","peer_mode":"takeover","lead_online":true,"peer_online":true}],"stream_ready":true}""";
+                }
+                else if (method == "POST" && path == "/api/stereo")
+                {
+                    json = """{"pair":{"id":"sp-1","name":"客厅立体声","lead_device_id":"d1","peer_device_id":"d2","play_api":"music_type","play_api_method":"player_play_music (MUSIC)","verified":true,"lead_name":"客厅左","peer_name":"客厅右","lead_hardware":"LX06","peer_hardware":"LX06","lead_mode":"takeover","peer_mode":"takeover","lead_online":true,"peer_online":true}}""";
+                }
+                else if (method == "POST" && path == "/api/stereo/test")
+                {
+                    status = 202;
+                    json = """{"id":77,"device_id":"d1","device_name":"客厅左","outcome":"running","detail":"","steps":[{"step":"play","ok":true,"detail":"player_play_url"}]}""";
+                }
+                else if (method == "GET" && path.StartsWith("/api/takeover/runs"))
+                {
+                    json = """{"runs":[{"id":77,"device_id":"d1","device_name":"客厅左","outcome":"confirmed","detail":"","steps":[{"step":"play","ok":true,"detail":"player_play_url"},{"step":"fetched","ok":true,"detail":"已取流"}]}],"stream_ready":true}""";
+                }
+                else if (method == "DELETE" && path == "/api/stereo/sp-1")
+                {
+                    json = """{"ok":true}""";
+                }
+
+                var bytes = Encoding.UTF8.GetBytes(json);
+                ctx.Response.StatusCode = status;
+                ctx.Response.ContentType = "application/json; charset=utf-8";
+                ctx.Response.ContentLength64 = bytes.Length;
+                await ctx.Response.OutputStream.WriteAsync(bytes);
+                ctx.Response.Close();
+            }
+        });
+
+        using var client = new HttpTrackFerryApiClient(baseUrl);
+        var overview = await client.GetStereoPairsAsync();
+        Assert.True(overview.StreamReady);
+        Assert.Single(overview.Pairs);
+        Assert.Equal("sp-1", overview.Pairs[0].Id);
+        Assert.Equal("url", overview.Pairs[0].PlayApi);
+        Assert.True(overview.Pairs[0].Verified);
+
+        var (testOk, testRun, _) = await client.TestStereoPairAsync("d1", "d2", "url", "stereo_tone");
+        Assert.True(testOk);
+        Assert.NotNull(testRun);
+        Assert.Equal(77, testRun!.Id);
+        Assert.Equal("running", testRun.Outcome);
+
+        var (runs, runsReady) = await client.GetTakeoverRunsAsync(30);
+        Assert.True(runsReady);
+        Assert.Single(runs);
+        Assert.Equal("confirmed", runs[0].Outcome);
+        Assert.Equal(2, runs[0].Steps.Count);
+
+        var (saveOk, savedPair, _) = await client.SaveStereoPairAsync(
+            new StereoPairDraftModel("sp-1", "客厅立体声", "d1", "d2", "music_type", true));
+        Assert.True(saveOk);
+        Assert.Equal("music_type", savedPair!.PlayApi);
+
+        var delRes = await client.DeleteStereoPairAsync("sp-1");
+        Assert.True(delRes.Ok);
+
+        cts.Cancel();
+        listener.Stop();
+        await Task.WhenAny(serverTask, Task.Delay(300));
+
+        Assert.Contains(recorded, r => r.Method == "POST" && r.Path == "/api/stereo/test" && r.Body.Contains("\"play_api\":\"url\"") && r.Body.Contains("\"source\":\"stereo_tone\""));
+        Assert.Contains(recorded, r => r.Method == "POST" && r.Path == "/api/stereo" && r.Body.Contains("\"verified\":true"));
+        Assert.Contains(recorded, r => r.Method == "DELETE" && r.Path == "/api/stereo/sp-1");
+
+        using var sandbox = new SandboxTrackFerryApiClient();
+        var speakers = await sandbox.GetSpeakersAsync();
+        Assert.True(speakers.Count >= 2);
+        var sbTest = await sandbox.TestStereoPairAsync(speakers[0].DeviceId, speakers[1].DeviceId, "url", "stereo_tone");
+        Assert.True(sbTest.Ok);
+        var sbSave = await sandbox.SaveStereoPairAsync(new StereoPairDraftModel(null, "客厅测试", speakers[0].DeviceId, speakers[1].DeviceId, "url", true));
+        Assert.True(sbSave.Ok);
+        Assert.Single((await sandbox.GetStereoPairsAsync()).Pairs);
+        Assert.True((await sandbox.DeleteStereoPairAsync(sbSave.Pair!.Id)).Ok);
+        Assert.Empty((await sandbox.GetStereoPairsAsync()).Pairs);
+    }
+
+    [Fact]
+    public async Task HttpClient_UpdateBaseUrlSwitchesEndpointAndPreservesBearerToken()
+    {
+        static int FreePort()
+        {
+            using var l = new TcpListener(IPAddress.Loopback, 0);
+            l.Start();
+            var p = ((IPEndPoint)l.LocalEndpoint).Port;
+            l.Stop();
+            return p;
+        }
+        var p1 = FreePort();
+        var p2 = FreePort();
+        var u1 = $"http://127.0.0.1:{p1}";
+        var u2 = $"http://127.0.0.1:{p2}";
+        string? authOnNew = null;
+
+        using var l2 = new HttpListener();
+        l2.Prefixes.Add(u2 + "/");
+        l2.Start();
+        var cts = new CancellationTokenSource();
+        var srv2 = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await l2.GetContextAsync(); }
+                catch { break; }
+                authOnNew = ctx.Request.Headers["Authorization"];
+                var bytes = Encoding.UTF8.GetBytes("""{"pairs":[],"stream_ready":true}""");
+                ctx.Response.StatusCode = 200;
+                ctx.Response.ContentType = "application/json";
+                ctx.Response.ContentLength64 = bytes.Length;
+                await ctx.Response.OutputStream.WriteAsync(bytes);
+                ctx.Response.Close();
+            }
+        });
+
+        using var client = new HttpTrackFerryApiClient(u1, bearerToken: "tok-secret");
+        Assert.False(client.UpdateBaseUrl(u1));
+        Assert.True(client.UpdateBaseUrl(u2));
+        Assert.Equal(u2, client.BaseUrl);
+        var ov = await client.GetStereoPairsAsync();
+        Assert.True(ov.StreamReady);
+        Assert.Equal("Bearer tok-secret", authOnNew);
+
+        cts.Cancel();
+        l2.Stop();
+        await Task.WhenAny(srv2, Task.Delay(300));
     }
 }

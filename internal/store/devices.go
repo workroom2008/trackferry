@@ -14,23 +14,44 @@ const (
 	ModeTakeover = "takeover"
 )
 
+// 音箱取歌线路偏好。
+const (
+	RouteAuto = ""
+	RouteHome = "home"
+	RouteAway = "away"
+)
+
+// 音箱推流接口偏好（自动学习，不暴露手动配置）。
+const (
+	PlayAPIAuto  = ""
+	PlayAPIMusic = "music"
+	PlayAPIURL   = "url"
+)
+
+const deviceCols = `device_id, name, alias, model, hardware, miot_did, presence, mode, first_seen_at, last_seen_at, in_account, hush, mp3, cover_audio_id, route_pin, route_learned, route_streak, play_api_learned, play_api_streak`
+
 // Device is a speaker known to TrackFerry.
 type Device struct {
-	DeviceID     string    `json:"device_id"`
-	Name         string    `json:"name"`
-	Alias        string    `json:"alias"`
-	Model        string    `json:"model"`
-	Hardware     string    `json:"hardware"`
-	MiotDID      string    `json:"miot_did"`
-	Presence     string    `json:"presence"`
-	Mode         string    `json:"mode"`
-	Hush         string    `json:"hush"`           // "" (up to the model) | normal | strong | wait
-	MP3          bool      `json:"mp3"`            // lossless songs reach it as MP3: switched on
-	MP3Off       bool      `json:"-"`              // switched off; with neither, the model decides (xiaomi.WantsMP3)
-	CoverAudioID string    `json:"cover_audio_id"` // 带屏音箱自定义静态默认封面 audio_id，空则用默认 OurAudioID
-	FirstSeenAt  time.Time `json:"first_seen_at"`
-	LastSeenAt   time.Time `json:"last_seen_at"`
-	InAccount    bool      `json:"in_account"`
+	DeviceID       string    `json:"device_id"`
+	Name           string    `json:"name"`
+	Alias          string    `json:"alias"`
+	Model          string    `json:"model"`
+	Hardware       string    `json:"hardware"`
+	MiotDID        string    `json:"miot_did"`
+	Presence       string    `json:"presence"`
+	Mode           string    `json:"mode"`
+	Hush           string    `json:"hush"`                       // "" (up to the model) | normal | strong | wait
+	MP3            bool      `json:"mp3"`                        // lossless songs reach it as MP3: switched on
+	MP3Off         bool      `json:"-"`                          // switched off; with neither, the model decides (xiaomi.WantsMP3)
+	CoverAudioID   string    `json:"cover_audio_id"`             // 带屏音箱自定义静态默认封面 audio_id，空则用默认 OurAudioID
+	RoutePin       string    `json:"route_pin,omitempty"`        // "" (auto) | home | away
+	RouteLearned   string    `json:"route_learned,omitempty"`    // "" | home | away
+	RouteStreak    int       `json:"-"`                          // 连续切到另一条线路成功的次数
+	PlayAPILearned string    `json:"play_api_learned,omitempty"` // "" | music | url
+	PlayAPIStreak  int       `json:"-"`                          // 连续降级到备选推流接口成功的次数
+	FirstSeenAt    time.Time `json:"first_seen_at"`
+	LastSeenAt     time.Time `json:"last_seen_at"`
+	InAccount      bool      `json:"in_account"`
 }
 
 // DiscoveredDevice is what an account device list reports.
@@ -117,7 +138,7 @@ func (s *Store) SyncDevices(ctx context.Context, found []DiscoveredDevice, now t
 
 // Devices lists all known speakers, those still in the account first.
 func (s *Store) Devices(ctx context.Context) ([]Device, error) {
-	rows, err := s.rd.QueryContext(ctx, `SELECT device_id, name, alias, model, hardware, miot_did, presence, mode, first_seen_at, last_seen_at, in_account, hush, mp3, cover_audio_id
+	rows, err := s.rd.QueryContext(ctx, `SELECT `+deviceCols+`
 		FROM devices ORDER BY in_account DESC, name, device_id`)
 	if err != nil {
 		return nil, err
@@ -143,7 +164,7 @@ func (s *Store) SetDeviceMode(ctx context.Context, id, mode string) (Device, err
 	if n, _ := res.RowsAffected(); n == 0 {
 		return Device{}, ErrNotFound
 	}
-	row := s.rd.QueryRowContext(ctx, `SELECT device_id, name, alias, model, hardware, miot_did, presence, mode, first_seen_at, last_seen_at, in_account, hush, mp3, cover_audio_id
+	row := s.rd.QueryRowContext(ctx, `SELECT `+deviceCols+`
 		FROM devices WHERE device_id = ?`, id)
 	d, err := scanDevice(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -175,13 +196,31 @@ func (s *Store) SetDeviceCoverAudioID(ctx context.Context, id, audioID string) e
 	return err
 }
 
+// SetDeviceRoutePin 设置音箱的固定取歌线路（"" 自动 / "home" 在家 / "away" 在外）。
+func (s *Store) SetDeviceRoutePin(ctx context.Context, id, pin string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE devices SET route_pin = ? WHERE device_id = ?", pin, id)
+	return err
+}
+
+// SetDeviceRouteLearned 更新音箱自动记住的线路与连续切换计数。
+func (s *Store) SetDeviceRouteLearned(ctx context.Context, id, learned string, streak int) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE devices SET route_learned = ?, route_streak = ? WHERE device_id = ?", learned, streak, id)
+	return err
+}
+
+// SetDevicePlayAPILearned 更新音箱自动记住的推流接口（music / url）与连续切换计数。
+func (s *Store) SetDevicePlayAPILearned(ctx context.Context, id, learned string, streak int) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE devices SET play_api_learned = ?, play_api_streak = ? WHERE device_id = ?", learned, streak, id)
+	return err
+}
+
 type scanner interface{ Scan(...any) error }
 
 func scanDevice(r scanner) (Device, error) {
 	var d Device
 	var first, last string
 	var in, mp3 int
-	if err := r.Scan(&d.DeviceID, &d.Name, &d.Alias, &d.Model, &d.Hardware, &d.MiotDID, &d.Presence, &d.Mode, &first, &last, &in, &d.Hush, &mp3, &d.CoverAudioID); err != nil {
+	if err := r.Scan(&d.DeviceID, &d.Name, &d.Alias, &d.Model, &d.Hardware, &d.MiotDID, &d.Presence, &d.Mode, &first, &last, &in, &d.Hush, &mp3, &d.CoverAudioID, &d.RoutePin, &d.RouteLearned, &d.RouteStreak, &d.PlayAPILearned, &d.PlayAPIStreak); err != nil {
 		return d, err
 	}
 	d.InAccount, d.MP3, d.MP3Off = in == 1, mp3 == 1, mp3 == 2

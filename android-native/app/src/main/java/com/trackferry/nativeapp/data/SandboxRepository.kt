@@ -667,7 +667,7 @@ class SandboxRepository : TrackFerryRepository {
 
     private val _outputTargets = MutableStateFlow(
         listOf(
-            OutputTarget("local", "本机", "这台设备", OutputKind.Local, isOnline = true, volume = 0.85f),
+            OutputTarget("local", "本机", "这台设备", OutputKind.Local, isOnline = true, volume = 1f),
             OutputTarget("xiaoai-living", "客厅小爱", "小爱音箱", OutputKind.XiaoAi, isOnline = true, volume = 0.62f),
             OutputTarget("tv-bedroom", "卧室电视", "TrackFerry TV", OutputKind.Tv, isOnline = true, volume = 0.55f),
         )

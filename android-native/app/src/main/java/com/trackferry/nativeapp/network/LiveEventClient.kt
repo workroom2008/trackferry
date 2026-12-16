@@ -105,6 +105,7 @@ class LiveEventClient(
     private var generation = 0L
     internal var onUpdate: ((String, String) -> Unit)? = null
     internal var onExperienceChanged: ((String) -> Unit)? = null
+    internal var onNetworkChanged: ((String, String, List<String>) -> Unit)? = null
 
     @Synchronized
     fun ensureRunning() {
@@ -233,6 +234,12 @@ class LiveEventClient(
                         list.filterIndexed { i, item -> i >= list.size - 12 || !item.done }
                     }
                 _state.value = cur.copy(connected = true, flows = merged)
+            }
+            "network_changed" -> runCatching {
+                val obj = JSONObject(payload)
+                val home = obj.optString("home_url", "").trim().trimEnd('/')
+                val away = obj.optString("away_url", "").trim().trimEnd('/')
+                onNetworkChanged?.invoke(home, away, obj.removedAwayUrls())
             }
             "pulse" -> runCatching {
                 val p = JSONObject(payload)

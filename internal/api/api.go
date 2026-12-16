@@ -63,6 +63,7 @@ type Options struct {
 	Remote        *tv.Remote    // the outputs driven as TVs: paired TVs and cast devices; defaults to TV's
 	Cast          *cast.Manager // DLNA and Chromecast devices; nil: none
 	Config        config.Config
+	TVPort        int    // 电视直连接口的端口，0 为没有开
 	DeployURL     string // TRACKFERRY_URL as deployed; Config.PublicBaseURL may hold the page's value
 	Store         *store.Store
 	Token         string // bearer token for scripts
@@ -226,10 +227,20 @@ func (s *Server) Handler() http.Handler {
 	member("POST /api/alarms/{id}/stop", s.alarmStop)
 	member("POST /api/alarms/{id}/snooze", s.alarmSnooze)
 
-	// 取歌地址（仅管理员）
+	// 取歌地址（仅管理员，向后兼容）
 	admin("GET /api/public-url", s.publicURLState)
 	admin("PUT /api/public-url", s.publicURLSave)
 	admin("POST /api/public-url/check", s.publicURLCheck)
+
+	// 内外网双地址与检测（成员可读线路状态，管理员可改；手机扫码页免登录）
+	member("GET /api/network", s.networkState)
+	admin("POST /api/network/check", s.networkCheck)
+	admin("POST /api/network/verify/start", s.networkVerifyStart)
+	admin("GET /api/network/verify-status/{id}", s.networkVerifyStatus)
+	pub("GET /api/network/verify/{token}", http.HandlerFunc(s.networkVerifyPage))
+	admin("PUT /api/network/home", s.networkSaveHome)
+	admin("PUT /api/network/away", s.networkSaveAway)
+	admin("DELETE /api/network/away", s.networkDeleteAway)
 	if s.AI != nil {
 		admin("GET /api/ai-mode", s.aiState)
 		admin("GET /api/ai-mode/history", s.aiHistory)
@@ -267,6 +278,10 @@ func (s *Server) Handler() http.Handler {
 		member("GET /api/about/funding", func(w http.ResponseWriter, r *http.Request) {
 			ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 			defer cancel()
+			if r.URL.Query().Get("refresh") == "1" {
+				writeJSON(w, http.StatusOK, s.Funding.ForceRefresh(ctx))
+				return
+			}
 			writeJSON(w, http.StatusOK, s.Funding.Get(ctx))
 		})
 		member("GET /api/about/partners/avatar/{name}", func(w http.ResponseWriter, r *http.Request) {
@@ -348,9 +363,15 @@ func (s *Server) Handler() http.Handler {
 	admin("GET /api/commands", s.commands)
 	admin("PATCH /api/commands/{id}", s.commandUpdate)
 	admin("POST /api/devices/{id}/takeover-test", s.takeoverTest)
+	admin("GET /api/stereo", s.stereoPairs)
+	admin("POST /api/stereo", s.stereoSave)
+	admin("DELETE /api/stereo/{id}", s.stereoDelete)
+	admin("POST /api/stereo/test", s.stereoTest)
 	admin("GET /api/takeover/runs", s.takeoverRuns)
 	member("GET /api/playing", s.playing)
 	member("PUT /api/playing", s.playingUpdate)
+	admin("GET /api/voice-format", s.voiceFormat)
+	admin("PUT /api/voice-format", s.voiceFormatUpdate)
 	member("GET /api/listening", s.listening)
 	member("PUT /api/listening", s.listeningUpdate)
 	if s.Dispatcher != nil {
@@ -1071,6 +1092,7 @@ func (s *Server) deviceUpdate(w http.ResponseWriter, r *http.Request) {
 		Hush         *string `json:"hush"`
 		MP3          *bool   `json:"mp3"`
 		CoverAudioID *string `json:"cover_audio_id"`
+		RoutePin     *string `json:"route_pin"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -1085,6 +1107,10 @@ func (s *Server) deviceUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.CoverAudioID != nil {
 		s.deviceCoverAudioID(w, r, *req.CoverAudioID)
+		return
+	}
+	if req.RoutePin != nil {
+		s.deviceRoutePin(w, r, *req.RoutePin)
 		return
 	}
 	switch req.Mode {
@@ -1119,10 +1145,11 @@ type deviceView struct {
 	CanHush         bool `json:"can_hush"`
 	// CanMP3 is whether ffmpeg is there for the lossless-to-MP3 switch; ServerMP3 whether a
 	// library server (飞牛音乐, Navidrome, Jellyfin, Emby) is, which converts its own songs without it.
-	CanMP3       bool          `json:"can_mp3"`
-	ServerMP3    bool          `json:"server_mp3"`
-	UsesMusicAPI bool          `json:"uses_music_api"`
-	Notes        []xiaomi.Note `json:"notes"`
+	CanMP3        bool          `json:"can_mp3"`
+	ServerMP3     bool          `json:"server_mp3"`
+	UsesMusicAPI  bool          `json:"uses_music_api"`
+	HasBothRoutes bool          `json:"has_both_routes,omitempty"`
+	Notes         []xiaomi.Note `json:"notes"`
 }
 
 func (s *Server) deviceView(d store.Device) deviceView {
@@ -1132,7 +1159,35 @@ func (s *Server) deviceView(d store.Device) deviceView {
 		notes = []xiaomi.Note{}
 	}
 	d.MP3 = xiaomi.WantsMP3(d.Hardware, d.MP3, d.MP3Off) // what is done, chosen or not
-	return deviceView{d, s.takeoverAllowed(d), xiaomi.CanWake(d.Hardware, d.MiotDID), xiaomi.CanHush(d.Hardware, d.MiotDID), s.Stream != nil && s.Stream.FFmpeg(), s.serverMP3(), xiaomi.UsesMusicAPI(d.Hardware), notes}
+	hasBoth := s.Stream != nil && s.Stream.HasBothBases()
+	return deviceView{d, s.takeoverAllowed(d), xiaomi.CanWake(d.Hardware, d.MiotDID), xiaomi.CanHush(d.Hardware, d.MiotDID), s.Stream != nil && s.Stream.FFmpeg(), s.serverMP3(), xiaomi.UsesMusicAPI(d.Hardware), hasBoth, notes}
+}
+
+func (s *Server) deviceRoutePin(w http.ResponseWriter, r *http.Request, raw string) {
+	pin := strings.TrimSpace(raw)
+	if pin != store.RouteAuto && pin != store.RouteHome && pin != store.RouteAway {
+		writeError(w, http.StatusBadRequest, "bad_route_pin", "取歌线路只能是自动、在家或在外")
+		return
+	}
+	id := r.PathValue("id")
+	if _, err := s.Store.Device(r.Context(), id); errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "no_device", "没有这台音箱")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if err := s.Store.SetDeviceRoutePin(r.Context(), id, pin); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	d, err := s.Store.Device(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	s.Log.Info("音箱　改了取歌线路", "音箱", d.Name, "线路", firstNonEmpty(pin, "auto"))
+	writeJSON(w, http.StatusOK, s.deviceView(d))
 }
 
 func (s *Server) deviceCoverAudioID(w http.ResponseWriter, r *http.Request, raw string) {

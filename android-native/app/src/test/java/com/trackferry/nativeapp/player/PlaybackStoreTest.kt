@@ -115,4 +115,33 @@ class PlaybackStoreTest {
         assertEquals(0L, store.currentPositionMs())
     }
 
+    @Test
+    fun localPlaybackDefaultsToFullVolume() {
+        val store = PlaybackStore(initialQueue = sampleTracks())
+        assertEquals("local", store.state.value.outputTargetId)
+        assertEquals(1f, store.state.value.volume, 0.0001f)
+    }
+
+    @Test
+    fun `断线恢复必须校验播放请求序号、暂停意图与输出目标`() {
+        val cut = PlaybackController.Interrupted(
+            trackId = "t-1",
+            positionMs = 12_000L,
+            qualityKey = "320",
+            atMs = 10_000L,
+            requestId = 5L,
+        )
+        // 原曲、原请求、仍在播放意图且 60 秒内 → 允许续播
+        assertTrue(shouldResumeAfterRoute(cut, 5L, "t-1", "local", isPlayingIntent = true, nowMs = 25_000L))
+        // 用户刚按暂停 → 拒绝自动出声
+        assertFalse(shouldResumeAfterRoute(cut, 5L, "t-1", "local", isPlayingIntent = false, nowMs = 25_000L))
+        // 期间操作使请求序号推进 → 拒绝
+        assertFalse(shouldResumeAfterRoute(cut, 6L, "t-1", "local", isPlayingIntent = true, nowMs = 25_000L))
+        // 切歌或切输出 → 拒绝
+        assertFalse(shouldResumeAfterRoute(cut, 5L, "t-2", "local", isPlayingIntent = true, nowMs = 25_000L))
+        assertFalse(shouldResumeAfterRoute(cut, 5L, "t-1", "spk-1", isPlayingIntent = true, nowMs = 25_000L))
+        // 超过 60 秒恢复窗口 → 拒绝
+        assertFalse(shouldResumeAfterRoute(cut, 5L, "t-1", "local", isPlayingIntent = true, nowMs = 71_000L))
+    }
+
 }

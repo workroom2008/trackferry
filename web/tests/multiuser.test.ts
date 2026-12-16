@@ -20,11 +20,11 @@ test('设置页按角色显示分组：管理员完整、无闹钟成员精简�
 
   const memberNoAlarm = visibleSettingGroups(false, false);
   const memberNoAlarmKeys = memberNoAlarm.flatMap(([, items]) => items.map(([k]) => k));
-  assert.deepEqual(memberNoAlarmKeys, ['quality', 'me', 'password', 'about']);
+  assert.deepEqual(memberNoAlarmKeys, ['quality', 'connection', 'me', 'password', 'about']);
 
   const memberWithAlarm = visibleSettingGroups(false, true);
   const memberWithAlarmKeys = memberWithAlarm.flatMap(([, items]) => items.map(([k]) => k));
-  assert.deepEqual(memberWithAlarmKeys, ['quality', 'me', 'password', 'alarms', 'about']);
+  assert.deepEqual(memberWithAlarmKeys, ['quality', 'connection', 'me', 'password', 'alarms', 'about']);
 });
 
 test('会话权限解析：管理员全部放行，成员仅能管被授权音箱闹钟', () => {

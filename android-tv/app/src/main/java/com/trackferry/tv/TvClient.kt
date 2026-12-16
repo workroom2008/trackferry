@@ -27,7 +27,33 @@ import javax.net.ssl.X509TrustManager
 private const val API = "api/tv/v1"
 internal const val MEDIA_ORIGIN = "https://trackferry.invalid/$API/audio"
 internal data class Server(val address: HttpUrl, val name: String, val pin: String, val web: Boolean = false)
-internal data class TvLink(val server: Server, val token: String)
+internal data class TvLink(
+    val server: Server,
+    val token: String,
+    val alternate: Server? = null,
+    val homeKbps: Int = 0,
+    val awayKbps: Int = 320,
+) {
+    /** 当前生效的取流码率（0 为原文件；在家默认原文件，在外默认 320k）。 */
+    val activeKbps: Int get() = if (server.web) awayKbps else homeKbps
+    val hasBothRoutes: Boolean get() = alternate != null && alternate.address != server.address
+}
+internal data class TvNetworkInfo(val homeUrl: String, val awayUrl: String, val awayRemoved: List<String> = emptyList(), val tvPort: Int = 18562)
+
+/**
+ * 按服务端下发的地址算出第二个地址。服务端没有时保留原来的，只有管理员删掉的那个才去掉。
+ * 在家地址换成电视直连接口：主机用服务端的，端口用服务端报的；接口没开就不动。
+ */
+internal fun TvLink.nextAlternate(info: TvNetworkInfo): Server? {
+    if (server.web) {
+        val host = info.homeUrl.toHttpUrlOrNull()?.host ?: return alternate
+        if (info.tvPort !in 1..65535 || alternate?.web == false && alternate.address.host == host) return alternate
+        return Server(HttpUrl.Builder().scheme("https").host(host).port(info.tvPort).build(), server.name, server.pin)
+    }
+    val away = info.awayUrl.takeIf { it.startsWith("https://", ignoreCase = true) }?.let(::serverAddress)
+    if (away != null) return Server(away, server.name, server.pin, web = true)
+    return alternate?.takeUnless { it.web && it.address.toString().trimEnd('/') in info.awayRemoved }
+}
 internal data class PairAttempt(val server: Server, val id: String, val seed: String, val token: String) {
     val code get() = pairCode(server.pin, id, seed, sha256(token))
 }
@@ -498,9 +524,26 @@ internal class NasConnection(val link: TvLink) {
         }
     }
 
+    /** 从服务端拉取最新的在家/在外地址，供电视自动保存第二个地址（无需重新配对）。 */
+    fun network(): TvNetworkInfo {
+        val r = get("network")
+        val removed = r.optJSONArray("away_removed")
+        return TvNetworkInfo(
+            homeUrl = r.optString("home_url", "").trim().trimEnd('/'),
+            awayUrl = r.optString("away_url", "").trim().trimEnd('/'),
+            awayRemoved = if (removed == null) emptyList() else List(removed.length()) { removed.optString(it).trim().trimEnd('/') },
+            tvPort = r.optInt("tv_port", 18562),
+        )
+    }
+
     fun audio(request: Request): Call {
         val url = link.server.address.newBuilder().addPathSegments("$API/audio")
         for (key in listOf("track","online","title","artist")) request.url.queryParameter(key)?.let { url.addQueryParameter(key,it) }
+        val lockedParam = request.url.queryParameter("kbps")?.toIntOrNull()
+        val kbps = lockedParam ?: link.activeKbps
+        if (kbps > 0 && request.url.queryParameter("track") != null && request.url.queryParameter("online") == null) {
+            url.addQueryParameter("kbps", kbps.toString())
+        }
         return http.newCall(request.newBuilder().url(url.build()).header("Authorization", "Bearer ${link.token}").build())
     }
 }

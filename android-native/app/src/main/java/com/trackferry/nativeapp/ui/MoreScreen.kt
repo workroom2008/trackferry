@@ -3,7 +3,6 @@ package com.trackferry.nativeapp.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -165,26 +164,28 @@ fun MoreScreen(
         AnimatedContent(
             targetState = activeSubPage,
             transitionSpec = {
+                // 透明玻璃页叠在共享水纹背景上，不能同时淡入淡出重叠，否则两页文字会叠出残影。
+                // 先让退出页快速淡出完毕，再让目标页轻滑淡入，任意一帧两页都不会重叠。
+                val exitMs = 75
+                val enterMs = 165
                 if (targetState != null) {
-                    // 进入子页：从右侧丝滑推入 + 淡入，主页向左侧柔退
                     (slideInHorizontally(
-                        animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
-                        initialOffsetX = { (it * 0.26f).toInt() },
-                    ) + fadeIn(tween(220, easing = FastOutSlowInEasing))) togetherWith
+                        animationSpec = tween(enterMs, delayMillis = exitMs, easing = FastOutSlowInEasing),
+                        initialOffsetX = { (it * 0.08f).toInt() },
+                    ) + fadeIn(tween(enterMs, delayMillis = exitMs, easing = FastOutSlowInEasing))) togetherWith
                         (slideOutHorizontally(
-                            animationSpec = tween(220, easing = FastOutSlowInEasing),
-                            targetOffsetX = { -(it * 0.10f).toInt() },
-                        ) + fadeOut(tween(180)))
+                            animationSpec = tween(exitMs, easing = FastOutSlowInEasing),
+                            targetOffsetX = { -(it * 0.04f).toInt() },
+                        ) + fadeOut(tween(exitMs)))
                 } else {
-                    // 返回「更多」主列表：子页向右滑出，主页从左侧柔回
                     (slideInHorizontally(
-                        animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
-                        initialOffsetX = { -(it * 0.12f).toInt() },
-                    ) + fadeIn(tween(220, easing = FastOutSlowInEasing))) togetherWith
+                        animationSpec = tween(enterMs, delayMillis = exitMs, easing = FastOutSlowInEasing),
+                        initialOffsetX = { -(it * 0.06f).toInt() },
+                    ) + fadeIn(tween(enterMs, delayMillis = exitMs, easing = FastOutSlowInEasing))) togetherWith
                         (slideOutHorizontally(
-                            animationSpec = tween(210, easing = FastOutSlowInEasing),
-                            targetOffsetX = { (it * 0.28f).toInt() },
-                        ) + fadeOut(tween(170)))
+                            animationSpec = tween(exitMs, easing = FastOutSlowInEasing),
+                            targetOffsetX = { (it * 0.08f).toInt() },
+                        ) + fadeOut(tween(exitMs)))
                 }
             },
             label = "MoreSubPageTransition",

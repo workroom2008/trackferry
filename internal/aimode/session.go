@@ -15,6 +15,7 @@ import (
 
 	"trackferry/internal/store"
 	"trackferry/internal/stream"
+	"trackferry/internal/takeover"
 	"trackferry/internal/xiaomi"
 )
 
@@ -667,7 +668,17 @@ func (s *Service) submitSpeech(ctx context.Context, d store.Device, text string,
 				step("接管播报", "已打断，没法确认音箱在放什么，直接播报回答")
 			}
 			if h != nil {
-				return s.speaker.PlaySpeechURL(ctx, d.DeviceID, d.Hardware, h.URL, clipID)
+				_, base, _, _ := takeover.ResolveSpeakerRoute(d, s.streams)
+				audioURL := h.URLWithBase(base)
+				if d.PlayAPILearned != "" {
+					if apiSp, ok := s.speaker.(interface {
+						PlayURLWithAPI(context.Context, string, string, string, string) error
+					}); ok {
+						primaryAPI, _ := takeover.ResolvePlayAPI(d.Hardware, d.PlayAPILearned)
+						return apiSp.PlayURLWithAPI(ctx, d.DeviceID, primaryAPI, audioURL, clipID)
+					}
+				}
+				return s.speaker.PlaySpeechURL(ctx, d.DeviceID, d.Hardware, audioURL, clipID)
 			}
 			return s.speaker.Speak(ctx, d.DeviceID, text)
 		})

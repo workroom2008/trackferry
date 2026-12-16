@@ -165,9 +165,15 @@ export function FeiniuCard({ onLight }: { onLight: (l: Light) => void }) {
 
   return (
     <Setting id="feiniu" icon={<SourceIcon name="feiniu" />} title="飞牛音乐" light={light ?? 'off'} state={state} says={says}
-      toggle={{ on, onToggle: toggle, busy, label: on ? '关掉飞牛音乐' : '用飞牛音乐当曲库', expand: wantsForm }}
-      actions={f.linked && serving && !wantsForm ? <><button className="btn" disabled={running || busy} onClick={() => act(api.scanLibrary)}>{running ? <><span className="spinner spinner-tiny" />正在同步</> : '立即同步'}</button><button className="btn btn-quiet" onClick={() => setEditing(true)}>换个用户</button><button className="btn btn-quiet" onClick={() => setConfirm(true)}>断开</button></> : undefined}>
+      toggle={{ on, onToggle: toggle, busy, label: on ? '关掉飞牛音乐' : '用飞牛音乐当曲库', expand: wantsForm || confirm, canExpand: f.linked }}
+      actions={f.linked && !wantsForm ? <>{serving && <button className="btn" disabled={running || busy} onClick={() => act(api.scanLibrary)}>{running ? <><span className="spinner spinner-tiny" />正在同步</> : '立即同步'}</button>}<button className="btn btn-quiet" onClick={() => { setConfirm(false); setEditing(true); }}>换个用户</button><button className="btn btn-quiet" disabled={busy} onClick={() => setConfirm((v) => !v)}>断开</button></> : undefined}>
         {f.expired && <Notice tone="error" title="飞牛音乐的登录已失效"><p>重新登录后继续使用，曲库不用重建。</p></Notice>}
+        {confirm && !wantsForm && (
+          <div className="confirm">
+            <p>会删掉保存的登录，曲库里只来自飞牛的歌下次同步时清掉。飞牛里的内容不受影响。</p>
+            <div className="card-actions"><button className="btn btn-danger" disabled={busy} onClick={async () => { if (await act(api.unlinkFeiniu)) { setConfirm(false); sourcesChanged(); } }}>{busy ? '正在断开…' : '确认断开'}</button><button className="btn btn-quiet" disabled={busy} onClick={() => setConfirm(false)}>取消</button></div>
+          </div>
+        )}
         {f.linked && serving && !wantsForm && (
           <>
             <dl className="tally">
@@ -188,11 +194,10 @@ export function FeiniuCard({ onLight }: { onLight: (l: Light) => void }) {
             </dl>
           </>
         )}
-        {confirm && !wantsForm && (
-          <div className="confirm">
-            <p>会删掉保存的登录，曲库里只来自飞牛的歌下次同步时清掉。飞牛里的内容不受影响。</p>
-            <div className="card-actions"><button className="btn btn-danger" disabled={busy} onClick={async () => { if (await act(api.unlinkFeiniu)) { setConfirm(false); sourcesChanged(); } }}>确认断开</button><button className="btn btn-quiet" onClick={() => setConfirm(false)}>取消</button></div>
-          </div>
+        {f.linked && !serving && !wantsForm && f.base && (
+          <dl className="kv">
+            <div><dt>地址</dt><dd className="mono">{f.base}</dd></div>
+          </dl>
         )}
         {wantsForm && (
           <form className="form" onSubmit={submit}>

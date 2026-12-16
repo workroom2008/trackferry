@@ -67,6 +67,7 @@ func (s *Server) mountClientV1(mux *http.ServeMux) {
 	}
 	dev("GET "+clientAPI+"/me", s.clientMe)
 	dev("PUT "+clientAPI+"/me/experience", s.experienceUpdate)
+	dev("POST "+clientAPI+"/network/ack", s.clientNetworkAck)
 	dev("POST "+clientAPI+"/logout", s.clientLogout)
 	appDownload := func(pattern string, h http.HandlerFunc) {
 		s.recordRoute(pattern, RouteMember)
@@ -189,11 +190,14 @@ func (s *Server) clientMe(w http.ResponseWriter, r *http.Request) {
 		multiUser = has
 	}
 	userObj, canObj := s.buildUserCapabilities(r.Context(), p)
+	netCfg := s.LoadNetworkConfig(r.Context())
+	s.maybeVerifyAwayFromRequest(r, &netCfg)
 	resp := map[string]any{
 		"multi_user": multiUser,
 		"user":       userObj,
 		"can":        canObj,
 		"device":     dev,
+		"network":    s.clientNetwork(netCfg),
 	}
 	s.writeIdentity(w, r, p, resp)
 }

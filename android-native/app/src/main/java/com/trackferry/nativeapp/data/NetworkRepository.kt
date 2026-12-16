@@ -349,7 +349,7 @@ class NetworkRepository(
                 subtitle = "Android 手机 · 实时直出",
                 kind = OutputKind.Local,
                 isOnline = true,
-                volume = 0.85f,
+                volume = 1f,
             )
         )
     )
@@ -892,7 +892,7 @@ class NetworkRepository(
                 subtitle = "Android 手机 · 实时直出",
                 kind = OutputKind.Local,
                 isOnline = true,
-                volume = 0.85f,
+                volume = 1f,
             )
         )
         _dataRevision.update { it + 1 }
@@ -1395,7 +1395,7 @@ class NetworkRepository(
         if (!homeAllowed) {
             val local = _outputTargets.value.firstOrNull { it.kind == OutputKind.Local } ?: OutputTarget(
                 id = "local", name = "本机", subtitle = "Android 手机 · 实时直出",
-                kind = OutputKind.Local, isOnline = true, volume = 0.85f,
+                kind = OutputKind.Local, isOnline = true, volume = 1f,
             )
             _outputTargets.value = listOf(local)
             return Result.success(listOf(local))

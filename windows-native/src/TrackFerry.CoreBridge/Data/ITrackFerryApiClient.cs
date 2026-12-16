@@ -28,6 +28,11 @@ public interface ITrackFerryApiClient : IDisposable
     Task<ApiActionResult> UpdateSpeakerOptionsAsync(string deviceId, string hushMode, bool losslessToMp3, CancellationToken ct = default);
     Task<ApiActionResult> UpdateSpeakerCoverAudioIdAsync(string deviceId, string coverAudioId, CancellationToken ct = default);
     Task<ApiActionResult> TestSpeakerTakeoverAsync(string deviceId, CancellationToken ct = default);
+    Task<StereoPairsOverview> GetStereoPairsAsync(CancellationToken ct = default);
+    Task<(bool Ok, StereoPairModel? Pair, string Message)> SaveStereoPairAsync(StereoPairDraftModel draft, CancellationToken ct = default);
+    Task<ApiActionResult> DeleteStereoPairAsync(string pairId, CancellationToken ct = default);
+    Task<(bool Ok, StereoTestRunModel? Run, string Message)> TestStereoPairAsync(string deviceId, string? peerDeviceId, string playApi, string source = "stereo_tone", CancellationToken ct = default);
+    Task<(IReadOnlyList<StereoTestRunModel> Runs, bool StreamReady)> GetTakeoverRunsAsync(int limit = 30, CancellationToken ct = default);
     Task<ApiActionResult> SendSpeakerControlAsync(string deviceId, string action, int? volume = null, CancellationToken ct = default, long? positionMs = null);
     Task<ApiActionResult> PlayTrackOnSpeakerAsync(string deviceId, TrackItem track, CancellationToken ct = default);
 
@@ -192,6 +197,16 @@ public interface ITrackFerryApiClient : IDisposable
 
     // 多用户身份、我的设备与家庭成员。
     Task<ClientMeInfo> GetClientMeAsync(CancellationToken ct = default);
+    Task<bool> AckNetworkSyncAsync(string awayUrl, CancellationToken ct = default) => Task.FromResult(true);
+    Task<(bool CanSave, string Url, bool ClientOk, bool StreamOk, bool InsecureHttp, string Status, string Message)> CheckNetworkAsync(string url, CancellationToken ct = default)
+        => Task.FromResult((true, url, true, true, false, "both_ok", "可以用"));
+    Task<ApiActionResult> SaveAwayUrlAsync(string url, bool clientOk, bool streamOk, bool verified, bool allowHttp, bool forceUnverified = false, string? verifyId = null, CancellationToken ct = default)
+        => Task.FromResult(new ApiActionResult(true, "设好了"));
+    Task<NetworkState?> GetNetworkStateAsync(CancellationToken ct = default) => Task.FromResult<NetworkState?>(null);
+    Task<NetworkVerification?> StartNetworkVerifyAsync(string url, CancellationToken ct = default) => Task.FromResult<NetworkVerification?>(null);
+    Task<(bool Verified, bool Expired)> PollNetworkVerifyAsync(string id, CancellationToken ct = default) => Task.FromResult((false, true));
+    Task<ApiActionResult> DeleteAwayUrlAsync(CancellationToken ct = default)
+        => Task.FromResult(new ApiActionResult(true, "已删除在外地址"));
     Task<IReadOnlyList<UserDeviceEntry>> GetMyDevicesAsync(CancellationToken ct = default);
     Task<ApiActionResult> KickMyDeviceAsync(string kind, string deviceId, CancellationToken ct = default);
     Task<IReadOnlyList<UserAccountSummary>> GetUsersAsync(CancellationToken ct = default);

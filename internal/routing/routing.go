@@ -193,11 +193,30 @@ func (r *Router) health() []online.Health {
 	return r.Online.Health()
 }
 
+// versionOf is the singer in "刘若英版本的后来"; "" when the words say no such thing ("现场版").
+func versionOf(artist string) string {
+	for _, tail := range []string{"的版本", "版本", "版"} {
+		if a, cut := strings.CutSuffix(artist, tail); cut {
+			if a = strings.TrimSpace(a); len([]rune(a)) < 2 || len(names.Versions(artist)) > 0 {
+				return ""
+			}
+			return a
+		}
+	}
+	return ""
+}
+
+// Readings lists the ways to understand a song request, most literal last.
 func Readings(in intent.Intent) []online.Reading {
 	out := []online.Reading{{Title: in.Title, Artist: in.Artist}}
 	if in.Artist != "" {
+		if a := versionOf(in.Artist); a != "" {
+			out = append(out, online.Reading{Title: in.Title, Artist: a})
+		}
 		// "我的天空" was split at 的; the whole phrase may be the title.
-		return append(out, online.Reading{Title: in.Artist + "的" + in.Title})
+		// online.Find 取最后一项作为整句搜索词，因此字面拼接必须保持在最后。
+		out = append(out, online.Reading{Title: in.Artist + "的" + in.Title})
+		return out
 	}
 	if f := strings.Fields(in.Title); len(f) > 1 {
 		a, b := strings.Join(f[:len(f)-1], " "), f[len(f)-1]
@@ -291,12 +310,16 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 			return rt
 		}
 	case intent.KindSong:
+		// A singer the library knows by the name without 版本, and not with it.
+		if a := versionOf(in.Artist); a != "" && !r.knows(in.Artist) && r.knows(a) {
+			in.Artist = a
+		}
 	default:
 		rt.Reason = "不是点歌"
 		return rt
 	}
 	tr.Layer("library", Layer{Name: "library", State: online.StateAsking, Candidates: []Candidate{}})
-	hit, rivals := r.local(rt, in, query)
+	hit, rivals := r.local(ctx, rt, in, query)
 	tr.Layer("library", rt.Layers[0])
 	if hit {
 		return rt
@@ -306,7 +329,7 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 		return rt
 	}
 	if r.Online == nil {
-		if version || !r.near(rt, in, query) {
+		if version || !r.near(ctx, rt, in, query) {
 			rt.Reason = "曲库没有这首歌"
 		}
 		return rt
@@ -326,11 +349,11 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 	}
 	misheard := 0
 	if len(rivals) == 0 && !version {
-		misheard = r.misheard(in, query)
+		misheard = r.misheard(ctx, in, query)
 	}
 	// One song of the library is a character off, and by the singer that was named: a title
 	// as it was said most likely exists nowhere, so the platforms are not kept waiting for (#32).
-	if misheard == 1 && r.near(rt, in, query) {
+	if misheard == 1 && r.near(ctx, rt, in, query) {
 		rt.Because("不问线上", "曲库里只有这一首差一个字，歌手也对得上")
 		tr.Layer("library", rt.Layers[0])
 		return rt
@@ -360,7 +383,7 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 		return rt
 	}
 	// Nothing is as it was said: the library may have what was meant.
-	if (found == nil || found.Near) && !exact && !version && r.near(rt, in, query) {
+	if (found == nil || found.Near) && !exact && !version && r.near(ctx, rt, in, query) {
 		tr.Layer("library", rt.Layers[0])
 		return rt
 	}
@@ -443,7 +466,7 @@ func (l Layer) vote(rivals []library.Match) string {
 func (r *Router) sure(rivals []library.Match) bool {
 	count := map[string]int{}
 	for _, m := range rivals {
-		if m.Favorite {
+		if m.RecordingFavorite || m.Favorite {
 			return true
 		}
 		count[m.Artist] = r.Library.Count(m.Artist)
@@ -499,28 +522,33 @@ func (r *Router) settle(rt *Route, rivals []library.Match, found *online.Found) 
 		}
 	}
 	order := slices.Clone(rivals)
-	// Versions and formats first decide, then how much of the singer is in the library.
+	// 先看版本与匹配度、是否收藏（含同录音），再按歌手曲库数量与格式顺序决定。
 	slices.SortStableFunc(order, func(a, b library.Match) int {
-		if a.Favorite != b.Favorite {
-			if a.Favorite {
+		if a.FitRank != b.FitRank {
+			return a.FitRank - b.FitRank
+		}
+		af, bf := a.RecordingFavorite || a.Favorite, b.RecordingFavorite || b.Favorite
+		if af != bf {
+			if af {
 				return -1
 			}
 			return 1
 		}
-		if x, y := a.Score/10, b.Score/10; x != y {
-			return x - y
+		if d := r.Library.Count(b.Artist) - r.Library.Count(a.Artist); d != 0 {
+			return d
 		}
-		return r.Library.Count(b.Artist) - r.Library.Count(a.Artist)
+		return a.FormatRank - b.FormatRank
 	})
 	for i, m := range order[:min(4, len(order))] {
 		why := "没有更多依据"
 		if i == 0 && len(order) > 1 {
 			o := order[1]
+			mf, of := m.RecordingFavorite || m.Favorite, o.RecordingFavorite || o.Favorite
 			switch {
-			case m.Favorite && !o.Favorite:
-				why = "你收藏了它"
-			case m.Score/10 != o.Score/10:
+			case m.FitRank != o.FitRank:
 				why = "歌名或版本更贴近你说的"
+			case mf && !of:
+				why = "你收藏了它"
 			default:
 				if n, k := r.Library.Count(m.Artist), r.Library.Count(o.Artist); n > k {
 					why = fmt.Sprintf("曲库里 %d 首，比%s的 %d 首多", n, o.Artist, k)
@@ -553,7 +581,21 @@ func reason(outs []online.Outcome, restricted bool) string {
 	return "曲库没有，在线音源都没答上来"
 }
 
-func (r *Router) local(rt *Route, in intent.Intent, query string) (bool, []library.Match) {
+type preferMP3Key struct{}
+
+// PreferMP3 标记本次点歌目标音箱会转 MP3，强制优先挑选曲库中现成的 MP3 文件。
+func PreferMP3(ctx context.Context) context.Context {
+	return context.WithValue(ctx, preferMP3Key{}, true)
+}
+
+func (r *Router) formatPrefs(ctx context.Context) library.FormatPrefs {
+	if mp3, _ := ctx.Value(preferMP3Key{}).(bool); mp3 {
+		return library.MP3FormatPrefs()
+	}
+	return r.Library.FormatPrefs()
+}
+
+func (r *Router) local(ctx context.Context, rt *Route, in intent.Intent, query string) (bool, []library.Match) {
 	start := time.Now()
 	l := Layer{Name: "library", State: online.StateMiss, Candidates: []Candidate{}}
 	defer func() { l.MS = time.Since(start).Milliseconds(); rt.Layers = append([]Layer{l}, rt.Layers...) }()
@@ -561,21 +603,22 @@ func (r *Router) local(rt *Route, in intent.Intent, query string) (bool, []libra
 		l.State, l.Detail = online.StateError, "曲库还没有索引到歌"
 		return false, nil
 	}
+	prefs := r.formatPrefs(ctx)
 	res, ok := library.Result{}, false
 	for _, rd := range Readings(in) {
-		if res = r.Library.Song(rd.Title, rd.Artist, query); len(res.Matches) > 0 {
+		if res = r.Library.SongWithPrefs(rd.Title, rd.Artist, query, prefs); len(res.Matches) > 0 {
 			ok = true
 			break
 		}
 	}
 	if !ok {
 		if in.Artist == "" {
-			res, _, _ = r.Library.Split(in.Title, query)
+			res, _, _ = r.Library.SplitWithPrefs(in.Title, query, prefs)
 		}
 		if len(res.Matches) == 0 {
 			// Same title by someone else explains the miss.
 			if in.Artist != "" {
-				if other := r.Library.Song(in.Title, "", query); len(other.Matches) > 0 {
+				if other := r.Library.SongWithPrefs(in.Title, "", query, prefs); len(other.Matches) > 0 {
 					l.Detail = fmt.Sprintf("有《%s》，但不是%s唱的", in.Title, in.Artist)
 					l.Candidates = show(other.Matches)
 				}
@@ -607,10 +650,11 @@ func (r *Router) local(rt *Route, in intent.Intent, query string) (bool, []libra
 }
 
 // near plays the song of the library that was meant, if a character of it was misheard.
-func (r *Router) near(rt *Route, in intent.Intent, query string) bool {
+func (r *Router) near(ctx context.Context, rt *Route, in intent.Intent, query string) bool {
 	start := time.Now()
+	prefs := r.formatPrefs(ctx)
 	for _, rd := range Readings(in) {
-		res := r.Library.Near(rd.Title, rd.Artist, query)
+		res := r.Library.NearWithPrefs(rd.Title, rd.Artist, query, prefs)
 		if len(res.Matches) == 0 {
 			continue
 		}
@@ -638,9 +682,10 @@ func (r *Router) near(rt *Route, in intent.Intent, query string) bool {
 
 // misheard tells what the library has a character off what was said: 0 nothing, 1 a single
 // song by the singer that was named, 2 something less certain.
-func (r *Router) misheard(in intent.Intent, query string) int {
+func (r *Router) misheard(ctx context.Context, in intent.Intent, query string) int {
+	prefs := r.formatPrefs(ctx)
 	for i, rd := range Readings(in) {
-		res := r.Library.Near(rd.Title, rd.Artist, query)
+		res := r.Library.NearWithPrefs(rd.Title, rd.Artist, query, prefs)
 		if len(res.Matches) == 0 {
 			continue
 		}
@@ -657,6 +702,12 @@ func (r *Router) misheard(in intent.Intent, query string) int {
 		return 1
 	}
 	return 0
+}
+
+// knows reports whether the library has songs by a singer.
+func (r *Router) knows(artist string) bool {
+	_, n := r.Library.Artist(artist)
+	return n > 0
 }
 
 func (r *Router) openable(m library.Match) bool {

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -43,7 +44,7 @@ func TestOpenMigratesAndPersistsAcrossReopen(t *testing.T) {
 		t.Fatalf("first boot = %+v, want %+v", got, first)
 	}
 	v, err := s.SchemaVersion(ctx)
-	if err != nil || v != 23 {
+	if err != nil || v != 26 {
 		t.Fatalf("schema version = %d, %v", v, err)
 	}
 }
@@ -254,6 +255,97 @@ func TestDeviceMP3KeepsAnOff(t *testing.T) {
 		if d, err := s.Device(ctx, "a"); err != nil || d.MP3 != c.on || d.MP3Off != c.off {
 			t.Errorf("after %v: mp3 %v off %v %v", c.set, d.MP3, d.MP3Off, err)
 		}
+	}
+}
+
+func TestDevicePlayAPILearned(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.SyncDevices(ctx, []DiscoveredDevice{{DeviceID: "a", Name: "卧室", Hardware: "L05C"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetDevicePlayAPILearned(ctx, "a", PlayAPIURL, 1); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Device(ctx, "a")
+	if err != nil || d.PlayAPILearned != PlayAPIURL || d.PlayAPIStreak != 1 {
+		t.Fatalf("got %+v, %v", d, err)
+	}
+	if err := s.SetDevicePlayAPILearned(ctx, "a", PlayAPIAuto, 0); err != nil {
+		t.Fatal(err)
+	}
+	d, err = s.Device(ctx, "a")
+	if err != nil || d.PlayAPILearned != PlayAPIAuto || d.PlayAPIStreak != 0 {
+		t.Fatalf("after reset: got %+v, %v", d, err)
+	}
+}
+
+func TestStereoPairsCRUDAndConstraints(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now()
+	// 1. 新建已确认的立体声组合
+	p, err := s.SaveStereoPair(ctx, StereoPair{
+		Name:         "客厅立体声",
+		LeadDeviceID: "d1",
+		PeerDeviceID: "d2",
+		PlayAPI:      "url",
+		Verified:     true,
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Active() || p.ID == "" {
+		t.Fatalf("saved pair = %+v", p)
+	}
+	// 2. 用主箱或副箱都能查到同一个组合
+	gotLead, ok, err := s.StereoPairForDevice(ctx, "d1")
+	if err != nil || !ok || gotLead.ID != p.ID {
+		t.Fatalf("for lead = %+v %v %v", gotLead, ok, err)
+	}
+	gotPeer, ok, err := s.StereoPairForDevice(ctx, "d2")
+	if err != nil || !ok || gotPeer.ID != p.ID {
+		t.Fatalf("for peer = %+v %v %v", gotPeer, ok, err)
+	}
+	// 3. 同一台音箱不能重复加入另一个组合（含主副交叉占用）
+	if _, err := s.SaveStereoPair(ctx, StereoPair{
+		Name:         "冲突组合",
+		LeadDeviceID: "d2",
+		PeerDeviceID: "d3",
+		PlayAPI:      "music_type",
+		Verified:     true,
+	}, now); !errors.Is(err, ErrStereoConflict) {
+		t.Fatalf("cross conflict err = %v, want ErrStereoConflict", err)
+	}
+	// 4. 更新同一组合（对调主副箱 + 切到 music_type）
+	updated, err := s.SaveStereoPair(ctx, StereoPair{
+		ID:           p.ID,
+		Name:         "客厅立体声",
+		LeadDeviceID: "d2",
+		PeerDeviceID: "d1",
+		PlayAPI:      "music_type",
+		Verified:     true,
+	}, now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.LeadDeviceID != "d2" || updated.PeerDeviceID != "d1" || updated.PlayAPI != "music_type" {
+		t.Fatalf("updated = %+v", updated)
+	}
+	// 5. 解散后恢复独立
+	if err := s.DeleteStereoPair(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.StereoPairForDevice(ctx, "d1"); err != nil || ok {
+		t.Fatalf("after delete: ok=%v err=%v", ok, err)
 	}
 }
 

@@ -114,7 +114,7 @@ func Parse(query string) Intent {
 		return Intent{Kind: KindRandom}
 	}
 	// "周杰伦的歌" / "周杰伦的音乐": the artist only.
-	for _, suf := range []string{"的歌曲", "的歌", "的音乐", "的专辑", "唱的歌"} {
+	for _, suf := range []string{"演唱的歌曲", "演唱的歌", "唱的歌曲", "的歌曲", "的歌", "的音乐", "的专辑", "唱的歌"} {
 		if a, found := strings.CutSuffix(body, suf); found && a != "" {
 			return Intent{Kind: KindArtist, Artist: cleanName(a)}
 		}
@@ -122,11 +122,11 @@ func Parse(query string) Intent {
 	if v, ok := whose(body); ok {
 		return v
 	}
-	// "周杰伦唱的晴天" / "周杰伦的晴天".
-	for _, sep := range []string{"唱的", "的"} {
+	// "周杰伦演唱的晴天" / "周杰伦唱的晴天" / "周杰伦的晴天" / "周杰伦的版本的晴天".
+	for _, sep := range []string{"演唱的", "唱的", "的"} {
 		if i := strings.LastIndex(body, sep); i > 0 && i+len(sep) < len(body) {
 			artist, title := cleanName(body[:i]), cleanName(body[i+len(sep):])
-			if artist != "" && title != "" && !strings.Contains(artist, "的") {
+			if artist != "" && title != "" && validArtistClause(artist) {
 				return Intent{Kind: KindSong, Title: title, Artist: artist}
 			}
 		}
@@ -210,6 +210,18 @@ func cleanName(s string) string {
 		s = strings.TrimSpace(strings.TrimPrefix(s, w))
 	}
 	return s
+}
+
+// validArtistClause 允许普通歌手名以及“某某的版本”这类后缀形式，避免把多重“的”的歌名拆错。
+func validArtistClause(artist string) bool {
+	if !strings.Contains(artist, "的") {
+		return true
+	}
+	if a, ok := strings.CutSuffix(artist, "的版本"); ok {
+		a = strings.TrimSpace(a)
+		return a != "" && !strings.Contains(a, "的")
+	}
+	return false
 }
 
 func startsAny(s string, ps ...string) bool {

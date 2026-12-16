@@ -1,5 +1,5 @@
 appname=trackferry
-version=1.24.0
+version=1.25.0
 display_name=TrackFerry
 desc=掌管音响的神。说一句歌名，它先翻 NAS 上的曲库；曲库没有就去酷我、酷狗、咪咕、网易云找；都没有，把话还给小爱。找得到的歌可以放进小爱音箱、电视、Chromecast、DLNA 音响，也能在电脑和手机上直接听。
 source=thirdparty
@@ -16,4 +16,4 @@ service_port=18561
 checkport=false
 disable_authorization_path=false
 install_type=
-changelog=1.24.0：Beta 版，可能不稳定，升级前请先备份数据目录。专辑可从上次的位置继续播放，音箱和电视也会接着听；歌手名中英混排时只说中文名也能点歌。安卓适配平板宽屏，Windows 播放页动画更省资源。修复「全部歌曲」点播到音箱或电视没有反应、按顺序播放的列表顺序出错、安卓音乐文件夹只显示 60 首歌等问题。
+changelog=1.25.0：Beta 版，可能不稳定，升级前请先备份数据目录。可同时设置在家和在外两个地址，安卓、Windows 与电视按所在网络自动切换，两边音质分开选。音箱自动选用取得到歌的地址，没出声时自动换播放方式。新增立体声组合（实验性）和点歌格式优先顺序，小爱音箱 HD 可读取点歌记录。安卓断线后从原位置接着放，修复暂停后说别的话又自动续播。

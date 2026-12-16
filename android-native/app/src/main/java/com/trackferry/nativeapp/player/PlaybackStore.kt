@@ -493,8 +493,13 @@ class PlaybackStore(
         }?.position ?: if (s.currentIndex > 0) s.currentIndex - 1 else s.queue.lastIndex
     }
 
-    fun setQualityTier(tier: QualityTier) {
-        _state.update { it.copy(qualityTier = tier) }
+    fun setQualityTier(tier: QualityTier, applyImmediately: Boolean = true) {
+        _state.update { s ->
+            s.copy(
+                qualityTier = tier,
+                qualityApplyNonce = if (applyImmediately) s.qualityApplyNonce + 1L else s.qualityApplyNonce,
+            )
+        }
     }
 
     fun setOutputTarget(targetId: String) {

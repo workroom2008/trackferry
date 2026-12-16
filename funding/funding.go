@@ -207,6 +207,16 @@ type saved struct {
 // Get returns the progress, reading it again when the last read is older than Fresh. A read
 // that fails returns the last good answer, or the built-in copy.
 func (k *Keeper) Get(ctx context.Context) View {
+	return k.getView(ctx, false)
+}
+
+// ForceRefresh skips the 1-minute Fresh cooldown (with a 3s anti-spam floor) when the user opens
+// the Partners page so merges or self-service updates show up immediately.
+func (k *Keeper) ForceRefresh(ctx context.Context) View {
+	return k.getView(ctx, true)
+}
+
+func (k *Keeper) getView(ctx context.Context, force bool) View {
 	k.mu.Lock()
 	if k.asking == nil {
 		k.asking = make(chan struct{}, 1)
@@ -218,7 +228,11 @@ func (k *Keeper) Get(ctx context.Context) View {
 		}
 	}
 	v := *k.view
-	due := k.Enabled && k.Client != nil && time.Since(k.asked) >= Fresh
+	cooldown := Fresh
+	if force {
+		cooldown = 3 * time.Second
+	}
+	due := k.Enabled && k.Client != nil && time.Since(k.asked) >= cooldown
 	k.mu.Unlock()
 	if !due {
 		return v

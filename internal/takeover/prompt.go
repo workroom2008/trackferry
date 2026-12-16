@@ -73,6 +73,10 @@ type audioIDSpeaker interface {
 	PlayURLWithAudioID(ctx context.Context, dev, hardware, url, audioID string) error
 }
 
+type modeSpeaker interface {
+	PlayURLWithAPI(ctx context.Context, dev, playAPI, url, audioID string) error
+}
+
 func (p prompt) PlayURLWithAudioID(ctx context.Context, dev, hardware, url, audioID string) error {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -82,11 +86,45 @@ func (p prompt) PlayURLWithAudioID(ctx context.Context, dev, hardware, url, audi
 	return p.sp.PlayURL(ctx, dev, hardware, url)
 }
 
+func (p prompt) PlayURLWithAPI(ctx context.Context, dev, playAPI, url, audioID string) error {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if s, ok := p.sp.(modeSpeaker); ok {
+		return s.PlayURLWithAPI(ctx, dev, playAPI, url, audioID)
+	}
+	if s, ok := p.sp.(audioIDSpeaker); ok && audioID != "" {
+		return s.PlayURLWithAudioID(ctx, dev, "", url, audioID)
+	}
+	return p.sp.PlayURL(ctx, dev, "", url)
+}
+
+func (p prompt) canSwitchAPI() bool {
+	_, ok := p.sp.(modeSpeaker)
+	return ok
+}
+
+func (e *Engine) canSwitchAPI() bool {
+	if p, ok := e.sp.(prompt); ok {
+		return p.canSwitchAPI()
+	}
+	_, ok := e.sp.(modeSpeaker)
+	return ok
+}
+
 func (e *Engine) playURL(ctx context.Context, dev, hardware, url, audioID string) error {
 	if s, ok := e.sp.(audioIDSpeaker); ok && audioID != "" {
 		return s.PlayURLWithAudioID(ctx, dev, hardware, url, audioID)
 	}
 	return e.sp.PlayURL(ctx, dev, hardware, url)
+}
+
+func (e *Engine) playURLWithAPI(ctx context.Context, dev, hardware, playAPI, url, audioID string) error {
+	if e.canSwitchAPI() {
+		if s, ok := e.sp.(modeSpeaker); ok {
+			return s.PlayURLWithAPI(ctx, dev, playAPI, url, audioID)
+		}
+	}
+	return e.playURL(ctx, dev, hardware, url, audioID)
 }
 
 func (p prompt) Speak(ctx context.Context, dev, text string) error {

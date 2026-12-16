@@ -893,3 +893,119 @@ func TestButtonPauseTheSpeakerMisreports(t *testing.T) {
 	set(true)
 	wait(StepContinued)
 }
+
+// 暂停后再对小爱下达普通语音指令（如“关闭灯”），不应把已暂停的歌自动重新放起来；
+// 直到用户明确说“继续播放”才恢复。
+func TestPauseThenTalkDoesNotResume(t *testing.T) {
+	e, sp, _ := setup(t)
+	e.timing.Look, e.timing.LookClose, e.timing.Speak, e.timing.Pause = 10*time.Millisecond, 10*time.Millisecond, time.Millisecond, 30*time.Millisecond
+	r := req(sp)
+	r.Track.Length = time.Hour
+	got := make(chan time.Duration, 4)
+	r.Track.Resume = func(_ context.Context, at time.Duration) (Track, time.Duration, error) {
+		got <- at
+		c := make(chan struct{})
+		close(c)
+		return Track{URL: "http://nas/stream/rest.mp3", Fetched: c}, at, nil
+	}
+	run, err := e.Start(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.CancelRun("d1", run.ID)
+
+	time.Sleep(700 * time.Millisecond) // 过守护期
+	// 1. 用户语音喊暂停
+	e.Hear("d1", Heard{Control: "pause"})
+	sp.mu.Lock()
+	sp.playing = ""
+	sp.mu.Unlock()
+	time.Sleep(80 * time.Millisecond)
+
+	// 2. 暂停后对小爱说“关闭灯”（非播控普通对话）
+	e.Hear("d1", Heard{Answer: 6, At: time.Now()})
+	time.Sleep(250 * time.Millisecond)
+	select {
+	case at := <-got:
+		t.Fatalf("暂停后说普通指令不应自动续播，却在 %v 续播了", at)
+	default:
+	}
+
+	// 3. 用户明确说“继续播放”后，应正常恢复
+	e.Hear("d1", Heard{Control: "resume"})
+	select {
+	case <-got:
+	case <-time.After(2 * time.Second):
+		t.Fatal("明确说继续播放后未能恢复")
+	}
+}
+
+// 让位给小爱播放别的音频后，再收到普通对话也不应把原本的歌抢播回来。
+func TestYieldThenTalkDoesNotResume(t *testing.T) {
+	e, sp, _ := setup(t)
+	e.timing.Look, e.timing.LookClose, e.timing.Speak, e.timing.Pause = 10*time.Millisecond, 10*time.Millisecond, time.Millisecond, 30*time.Millisecond
+	r := req(sp)
+	r.Track.Length = time.Hour
+	got := make(chan time.Duration, 2)
+	r.Track.Resume = func(_ context.Context, at time.Duration) (Track, time.Duration, error) {
+		got <- at
+		c := make(chan struct{})
+		close(c)
+		return Track{URL: "http://nas/stream/rest.mp3", Fetched: c}, at, nil
+	}
+	run, err := e.Start(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.CancelRun("d1", run.ID)
+
+	time.Sleep(700 * time.Millisecond)
+	e.Hear("d1", Heard{Audio: true})
+	sp.mu.Lock()
+	sp.playing = ""
+	sp.mu.Unlock()
+	time.Sleep(60 * time.Millisecond)
+
+	e.Hear("d1", Heard{Answer: 5, At: time.Now()})
+	time.Sleep(250 * time.Millisecond)
+	select {
+	case at := <-got:
+		t.Fatalf("让位给小爱后说普通指令不应抢播回来，却在 %v 续播了", at)
+	default:
+	}
+}
+
+// 正在播放时说“关灯”，即使状态轮询略早于对话记录看到静音，也应正常自动续播。
+func TestPlayingTalkSlightlyAfterSilentStillResumes(t *testing.T) {
+	e, sp, _ := setup(t)
+	e.timing.Look, e.timing.LookClose, e.timing.Speak, e.timing.Pause = 10*time.Millisecond, 10*time.Millisecond, time.Millisecond, 30*time.Millisecond
+	r := req(sp)
+	r.Track.Length = time.Hour
+	got := make(chan time.Duration, 2)
+	r.Track.Resume = func(_ context.Context, at time.Duration) (Track, time.Duration, error) {
+		got <- at
+		c := make(chan struct{})
+		close(c)
+		return Track{URL: "http://nas/stream/rest.mp3", Fetched: c}, at, nil
+	}
+	run, err := e.Start(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.CancelRun("d1", run.ID)
+
+	time.Sleep(700 * time.Millisecond)
+	// 状态轮询先发现静音（比如小爱刚唤醒停下歌），约 60ms 后才收到对话记录
+	talkAt := time.Now()
+	sp.mu.Lock()
+	sp.playing = ""
+	sp.mu.Unlock()
+	time.Sleep(60 * time.Millisecond)
+	e.Hear("d1", Heard{Answer: 5, At: talkAt})
+
+	select {
+	case <-got:
+	case <-time.After(2 * time.Second):
+		t.Fatal("播放中被普通对话打断后未能自动续播")
+	}
+}

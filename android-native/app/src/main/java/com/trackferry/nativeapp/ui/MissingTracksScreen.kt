@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -233,24 +234,98 @@ fun MissingTracksScreen(
     var busyKey by remember { mutableStateOf("") }
     var batchBusy by remember { mutableStateOf(false) }
     var toastMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
-    var queuedCount by remember { mutableStateOf(0) }
-    var finishedTaskCount by remember { mutableStateOf(0) }
+    val acquireTasks = remember { mutableStateListOf<AcquireTaskItem>() }
+    var showAcquireQueueDialog by remember { mutableStateOf(false) }
+    var selectedAcquireTaskId by remember { mutableStateOf<String?>(null) }
+    var acquireQueueBusy by remember { mutableStateOf(false) }
+    var acquireQueueMsg by remember { mutableStateOf<String?>(null) }
     val isLive = AdminApiHelper.rememberIsLive(app)
 
-    suspend fun refreshAcquireQueue() {
-        if (!isLive || app == null) return
-        AdminApiHelper.requestJson(app, "GET", "/api/acquire").onSuccess { root ->
-            val tasks = root.optJSONArray("tasks")
-            if (tasks != null) {
-                var active = 0
-                var done = 0
-                for (i in 0 until tasks.length()) {
-                    val st = tasks.optJSONObject(i)?.optString("status").orEmpty()
-                    if (st == "queued" || st == "pending" || st == "running" || st == "downloading") active++
-                    else if (st.isNotBlank()) done++
+    fun applyAcquireTasks(root: JSONObject) {
+        val overview = root.optJSONObject("overview") ?: root
+        parseAcquireTasksJson(overview)?.let { parsed ->
+            acquireTasks.clear()
+            acquireTasks.addAll(parsed)
+        }
+    }
+
+    suspend fun refreshAcquireQueue(): String? {
+        if (!isLive || app == null) return null
+        var errMsg: String? = null
+        AdminApiHelper.requestJson(app, "GET", "/api/acquire")
+            .onSuccess(::applyAcquireTasks)
+            .onFailure { errMsg = it.message ?: "刷新转存队列失败" }
+        return errMsg
+    }
+
+    fun retryAcquireTasks(taskId: String = "", closeDetailOnSuccess: Boolean = false) {
+        if (acquireQueueBusy || !isLive || app == null) return
+        acquireQueueBusy = true
+        acquireQueueMsg = null
+        scope.launch {
+            val body = JSONObject().apply {
+                if (taskId.isNotBlank()) put("id", taskId)
+            }
+            AdminApiHelper.requestJson(app, "POST", "/api/acquire/tasks/retry", body)
+                .onSuccess { res ->
+                    applyAcquireTasks(res)
+                    val msg = if (taskId.isBlank()) "已重新排队失败任务" else "已重新排队这首歌"
+                    acquireQueueMsg = msg
+                    toastMsg = true to msg
+                    if (closeDetailOnSuccess) selectedAcquireTaskId = null
                 }
-                queuedCount = active
-                finishedTaskCount = done
+                .onFailure { err ->
+                    val msg = err.message ?: "重试失败"
+                    acquireQueueMsg = msg
+                    toastMsg = false to msg
+                }
+            acquireQueueBusy = false
+        }
+    }
+
+    fun clearFinishedAcquireTasks() {
+        if (acquireQueueBusy) return
+        if (!isLive || app == null) {
+            val kept = acquireTasks.filter { it.isActive }
+            acquireTasks.clear()
+            acquireTasks.addAll(kept)
+            acquireQueueMsg = "已清理已完成记录"
+            return
+        }
+        acquireQueueBusy = true
+        acquireQueueMsg = null
+        scope.launch {
+            AdminApiHelper.requestJson(app, "DELETE", "/api/acquire/tasks")
+                .onSuccess { res ->
+                    applyAcquireTasks(res)
+                    val removed = res.optInt("removed", 0)
+                    val msg = if (removed > 0) "已清理 $removed 条已完成记录" else "没有可清理的已完成记录"
+                    acquireQueueMsg = msg
+                    toastMsg = true to msg
+                    if (selectedAcquireTaskId != null && acquireTasks.none { it.id == selectedAcquireTaskId }) {
+                        selectedAcquireTaskId = null
+                    }
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "清理失败"
+                    acquireQueueMsg = msg
+                    toastMsg = false to msg
+                }
+            acquireQueueBusy = false
+        }
+    }
+
+    val acquireActiveCount = acquireTasks.count { it.isActive }
+    LaunchedEffect(isLive, acquireActiveCount, showAcquireQueueDialog) {
+        if (!isLive || app == null) return@LaunchedEffect
+        if (showAcquireQueueDialog) refreshAcquireQueue()
+        while (acquireTasks.any { it.isActive }) {
+            delay(2_400L)
+            val prevActive = acquireTasks.count { it.isActive }
+            refreshAcquireQueue()
+            if (acquireTasks.count { it.isActive } < prevActive) {
+                val (reloaded, reloadErr) = loadMissingTracks(app)
+                if (reloadErr == null) songs = reloaded
             }
         }
     }
@@ -311,8 +386,9 @@ fun MissingTracksScreen(
             val res = postMissingJson(app, "/api/acquire/tasks", payload)
             busyKey = ""
             if (res.isSuccess) {
-                queuedCount += 1
-                toastMsg = true to "《${item.title}》已加入转存队列"
+                res.getOrNull()?.let(::applyAcquireTasks)
+                val firstStatus = res.getOrNull()?.optJSONArray("tasks")?.optJSONObject(0)?.optString("status").orEmpty()
+                toastMsg = true to if (firstStatus == "existed") "《${item.title}》曲库里已经有了" else "《${item.title}》已加入转存队列"
                 refreshAcquireQueue()
             } else {
                 toastMsg = false to (res.exceptionOrNull()?.message ?: "加入转存失败")
@@ -330,8 +406,8 @@ fun MissingTracksScreen(
             val res = postMissingJson(app, "/api/acquire/missing", payload)
             batchBusy = false
             if (res.isSuccess) {
+                res.getOrNull()?.let(::applyAcquireTasks)
                 val q = res.getOrNull()?.optInt("queued", total) ?: total
-                queuedCount += q
                 toastMsg = true to if (q > 0) "$q 首缺歌已加入转存队列" else "没有要补的缺歌"
                 refreshAcquireQueue()
             } else {
@@ -421,45 +497,33 @@ fun MissingTracksScreen(
                             )
                         }
                     }
-                    if (queuedCount > 0 || finishedTaskCount > 0) {
-                        Row(
+                    if (acquireTasks.isNotEmpty()) {
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
-                                .background(palette.teal.copy(alpha = 0.10f))
-                                .border(DesignTokens.Glass.borderWidth, palette.teal.copy(alpha = 0.28f), RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
-                                .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.playerCoverRadiusDp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                                .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
+                                .background(palette.elevated.copy(alpha = 0.48f))
+                                .border(
+                                    DesignTokens.Glass.borderWidth,
+                                    palette.lineSoft,
+                                    RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp),
+                                )
+                                .padding(DesignTokens.Layout.spaceXlDp),
                         ) {
-                            val qSummary = buildString {
-                                if (queuedCount > 0) append("转存队列中：$queuedCount 首")
-                                if (finishedTaskCount > 0) {
-                                    if (isNotEmpty()) append(" · ")
-                                    append("已完成 $finishedTaskCount 首")
-                                }
-                            }
-                            Text(qSummary, color = palette.teal, fontSize = DesignTokens.TypeSize.caption, fontWeight = FontWeight.Medium)
-                            Text(
-                                text = "清空已完",
-                                color = palette.ink2,
-                                fontSize = DesignTokens.TypeSize.micro,
-                                modifier = Modifier.clickable {
-                                    if (isLive && app != null) {
-                                        scope.launch {
-                                            AdminApiHelper.requestJson(app, "DELETE", "/api/acquire/tasks")
-                                                .onSuccess {
-                                                    toastMsg = true to "已清空已完成转存记录"
-                                                    refreshAcquireQueue()
-                                                }
-                                                .onFailure { err ->
-                                                    toastMsg = false to (err.message ?: "清空失败")
-                                                }
-                                        }
-                                    } else {
-                                        queuedCount = 0
-                                        finishedTaskCount = 0
-                                    }
+                            AcquireQueueSummarySection(
+                                tasks = acquireTasks.toList(),
+                                busy = acquireQueueBusy,
+                                showFailedBanner = true,
+                                onRetryAllFailed = { retryAcquireTasks() },
+                                onOpenAll = {
+                                    selectedAcquireTaskId = null
+                                    acquireQueueMsg = null
+                                    showAcquireQueueDialog = true
+                                },
+                                onOpenTask = { taskId ->
+                                    selectedAcquireTaskId = taskId
+                                    acquireQueueMsg = null
+                                    showAcquireQueueDialog = true
                                 },
                             )
                         }
@@ -600,6 +664,33 @@ fun MissingTracksScreen(
                     }
                 }
             }
+        }
+
+        if (showAcquireQueueDialog) {
+            AcquireQueueDialog(
+                tasks = acquireTasks.toList(),
+                selectedTaskId = selectedAcquireTaskId,
+                busy = acquireQueueBusy,
+                message = acquireQueueMsg,
+                onSelectTask = {
+                    acquireQueueMsg = null
+                    selectedAcquireTaskId = it
+                },
+                onRetry = { taskId, closeDetail ->
+                    retryAcquireTasks(taskId = taskId, closeDetailOnSuccess = closeDetail)
+                },
+                onClearFinished = ::clearFinishedAcquireTasks,
+                onRefresh = {
+                    scope.launch {
+                        val err = refreshAcquireQueue()
+                        acquireQueueMsg = err ?: "已刷新转存队列"
+                    }
+                },
+                onDismiss = {
+                    showAcquireQueueDialog = false
+                    selectedAcquireTaskId = null
+                },
+            )
         }
     }
 }

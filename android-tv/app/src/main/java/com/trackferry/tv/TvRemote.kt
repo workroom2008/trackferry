@@ -44,13 +44,34 @@ internal fun NasTrack.mediaItem(withUri: Boolean): MediaItem {
 }
 
 internal fun mediaUri(ref: String, title: String, artist: String): Uri = Uri.parse(MEDIA_ORIGIN).buildUpon().apply {
-    if (ref.toLongOrNull() != null) appendQueryParameter("track", ref)
-    else {
+    if (ref.toLongOrNull() != null) {
+        appendQueryParameter("track", ref)
+        // 为当前播放条目固定码率，防止中途换网或改音质后 Range 请求跨原文件/转码文件错位（#16）
+        val lockedKbps = NasPlayback.connection?.link?.activeKbps ?: 0
+        appendQueryParameter("kbps", lockedKbps.toString())
+    } else {
         appendQueryParameter("online", ref)
         appendQueryParameter("title", title)
         appendQueryParameter("artist", artist)
     }
 }.build()
+
+/** 当前这首前后各一段；里面有歌的音质过时了才要换。当前这首不动，免得中途换文件。 */
+internal fun staleRanges(count: Int, on: Int, stale: (Int) -> Boolean): List<IntRange> =
+    listOf(0 until on.coerceAtMost(count), on + 1 until count).filter { part -> part.any(stale) }
+
+/** 改了音质或换了线路后，队列里除当前这首以外的歌按现在的音质取。 */
+internal fun Player.refreshRates() {
+    val now = (NasPlayback.connection ?: return).link.activeKbps.toString()
+    fun stale(item: MediaItem) = item.identity?.toLongOrNull() != null &&
+        item.localConfiguration?.uri?.getQueryParameter("kbps")?.let { it != now } == true
+    for (part in staleRanges(mediaItemCount, currentMediaItemIndex) { stale(getMediaItemAt(it)) }) {
+        replaceMediaItems(part.first, part.last + 1, part.map { i ->
+            val item = getMediaItemAt(i)
+            if (stale(item)) item.buildUpon().setUri(mediaUri(item.identity!!, "", "")).build() else item
+        })
+    }
+}
 
 internal fun Player.modeName() = if (repeatMode == Player.REPEAT_MODE_ONE) "one" else if (shuffleModeEnabled) "shuffle" else if (repeatMode == Player.REPEAT_MODE_OFF) "order" else "loop"
 private val modes = listOf("loop", "one", "shuffle", "order")
@@ -269,6 +290,24 @@ internal class TvRemote(
     }
 
     private suspend fun rediscover(nas: NasConnection) {
+        // 1. 若保存了第二条线路（在家 ↔ 在外），优先尝试切换到另一条线路（局域网核对指纹，在外走系统证书 + id 校验）。
+        nas.link.alternate?.let { alt ->
+            try {
+                val switched = withContext(Dispatchers.IO) { TvClient.probe(alt.address, nas.link.server.pin, alt.web) }
+                if (NasPlayback.connection !== nas) return
+                val renewed = nas.link.copy(server = switched, alternate = nas.link.server)
+                withContext(Dispatchers.IO) { TvCredentials(context).save(renewed) }
+                val current = NasConnection(renewed)
+                NasPlayback.connection = current
+                NasPlayback.relocated.value = current
+                if (player.playerError != null) player.prepare()
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 备选线路暂不可达，继续尝试局域网 mDNS 找回换 IP 的服务器
+            }
+        }
         if (nas.link.server.web) return
         try {
             val target = withTimeoutOrNull(8_000) {

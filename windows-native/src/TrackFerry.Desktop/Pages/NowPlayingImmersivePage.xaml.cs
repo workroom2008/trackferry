@@ -65,6 +65,8 @@ public sealed partial class NowPlayingImmersivePage : Page
     private double _bubbleSpawnCooldown;
     private int _bubbleNextIdx;
     private int _bubbleMadeCount;
+    private int _commentsLoadVersion;
+    private CancellationTokenSource? _commentsCts;
 
     public event EventHandler? CollapseRequested;
 
@@ -127,6 +129,9 @@ public sealed partial class NowPlayingImmersivePage : Page
             _syncTimer.Stop();
             _services.StageChanged -= OnStageChanged;
             SetFrameUpdates(false);
+            _commentsCts?.Cancel();
+            _commentsCts?.Dispose();
+            _commentsCts = null;
             ClearAllBubbles();
         };
     }
@@ -381,7 +386,7 @@ public sealed partial class NowPlayingImmersivePage : Page
             _dominant = _accent = null;
             ApplyScrimForBackdrop();
 
-            _ = LoadCommentsAsync(track.Id);
+            _ = LoadCommentsAsync(track);
             _lastLyricIdx = -1;
         }
 
@@ -537,11 +542,37 @@ public sealed partial class NowPlayingImmersivePage : Page
         if (length > 0) _sung.Ranges.Add(new TextRange { StartIndex = 0, Length = length });
     }
 
-    private async Task LoadCommentsAsync(string trackId)
+    private async Task LoadCommentsAsync(TrackItem track)
     {
+        var version = ++_commentsLoadVersion;
+        _commentsCts?.Cancel();
+        _commentsCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _commentsCts = cts;
+
         ClearAllBubbles();
-        var page = await _services.ActiveRepository.GetCommentsAsync(trackId, 1);
         _comments.Clear();
+        CommentsBadgeText.Visibility = Visibility.Collapsed;
+
+        CommentPage page;
+        try
+        {
+            page = await _services.ActiveRepository.GetCommentsAsync(
+                track.Id, track.Title, track.ArtistName, "hot", 0, cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch
+        {
+            return;
+        }
+
+        if (version != _commentsLoadVersion || !IsLoaded || !string.Equals(_lastTrackId, track.Id, StringComparison.Ordinal))
+        {
+            return;
+        }
 
         // 对齐 Web Comments.tsx：短热评优先浮起，长热评靠后
         var shorts = page.Items.Where(c => c.Content.Length <= 100);

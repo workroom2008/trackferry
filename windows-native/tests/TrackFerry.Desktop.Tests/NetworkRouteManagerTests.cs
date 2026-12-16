@@ -48,4 +48,27 @@ public sealed class NetworkRouteManagerTests
         Assert.Equal(NetworkRouteKind.WanHttps, route);
         Assert.Equal(AudioQuality.Standard192, manager.ResolveEffectiveQuality());
     }
+
+    private static ServerEndpointConfig Mine() => new("srv", "NAS", "http://192.168.1.10:18561", "https://mine.example.com", "tok");
+
+    [Fact]
+    public void ServerAddresses_EmptyAwayKeepsMine_OnlyRemovedIsCleared()
+    {
+        Assert.Equal(Mine(), new ServerAddresses("", "", Array.Empty<string>()).MergeInto(Mine()));
+        Assert.Equal(Mine(), new ServerAddresses("", "", new[] { "https://other.example.com" }).MergeInto(Mine()));
+        Assert.Equal("", new ServerAddresses("", "", new[] { "https://mine.example.com" }).MergeInto(Mine()).WanUrl);
+        Assert.Equal("https://new.example.com", new ServerAddresses("", "https://new.example.com", Array.Empty<string>()).MergeInto(Mine()).WanUrl);
+    }
+
+    [Fact]
+    public async Task ServerAddresses_HomeChangesOnlyAfterItAnswersAsTheSameServer()
+    {
+        var next = new ServerAddresses("http://10.0.0.2:18561", "", Array.Empty<string>());
+        Assert.Equal(Mine().LanUrl, next.MergeInto(Mine()).LanUrl);
+        Assert.Equal(next.Home, next.MergeInto(Mine() with { LanUrl = "" }).LanUrl);
+
+        var manager = new NetworkRouteManager((_, _, _) => Task.FromResult(new PingProbeResult(true, "srv", "2.4.0", 5)));
+        Assert.True(await manager.ReachesAsync(next.Home, "srv"));
+        Assert.False(await manager.ReachesAsync(next.Home, "another"));
+    }
 }

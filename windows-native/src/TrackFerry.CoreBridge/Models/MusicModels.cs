@@ -390,7 +390,7 @@ public sealed record ServerEndpointConfig(
     string WanUrl,
     string? DeviceToken,
     AudioQuality LanQuality = AudioQuality.Original,
-    AudioQuality WanQuality = AudioQuality.Standard192,
+    AudioQuality WanQuality = AudioQuality.High320,
     AudioQuality? ManualQualityOverride = null
 );
 

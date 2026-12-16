@@ -419,6 +419,7 @@ class ClientApiService(
                         }
                     }
                 }
+                val netObj = root.optJSONObject("network")
                 com.trackferry.nativeapp.model.ClientMeInfo(
                     userId = userObj.optLong("id"),
                     username = userObj.optString("username"),
@@ -431,7 +432,24 @@ class ClientApiService(
                     experienceMode = mode,
                     canChangeMode = experience.getBoolean("can_change_mode"),
                     serverId = server.ifBlank { expectedServer },
+                    networkHomeUrl = netObj?.optString("home_url", "").orEmpty().trim().trimEnd('/'),
+                    networkAwayUrl = netObj?.optString("away_url", "").orEmpty().trim().trimEnd('/'),
+                    networkAwayRemoved = netObj.removedAwayUrls(),
+                    networkCanTranscode = netObj?.optBoolean("can_transcode", true) ?: true,
                 )
+            }
+        }
+    }
+
+    /** 向服务端回报本机已收到并保存的在外地址，供设置完成页实时更新状态。 */
+    suspend fun ackNetworkSync(baseUrl: String, token: String, awayUrl: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject().put("away_url", awayUrl.trim().trimEnd('/')).toString()
+            val req = authorizedBuilder("${baseUrl.trimEnd('/')}/api/client/v1/network/ack", token)
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+            baseClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("回报同步状态失败：HTTP ${resp.code}")
             }
         }
     }
@@ -1521,7 +1539,7 @@ class ClientApiService(
                     subtitle = "",
                     kind = OutputKind.Local,
                     isOnline = true,
-                    volume = 0.85f,
+                    volume = 1f,
                 )
             )
             val speakers = json.optJSONArray("speakers") ?: JSONArray()

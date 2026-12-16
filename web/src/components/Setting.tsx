@@ -12,6 +12,8 @@ export interface CardSwitch {
   label: string;
   /** Show the body although the switch is off (a form that turns it on, for one). */
   expand?: boolean;
+  /** Allow clicking the header to unfold even while off (e.g. linked server that can still be unlinked). */
+  canExpand?: boolean;
 }
 
 /** Ask a card to open: the side navigation sends it before scrolling there. */
@@ -39,9 +41,9 @@ export function Setting({ id, icon, title, says, light, state, actions, force = 
     addEventListener(OPEN_SETTING, f);
     return () => removeEventListener(OPEN_SETTING, f);
   }, [id]);
-  // 只有一行加几个按钮的卡片不折叠：收起来只是把按钮藏了。开关卡片关着时也没有正文可展开。
+  // 只有一行加几个按钮的卡片不折叠：收起来只是把按钮藏了。开关卡片关着时默认无正文，但已连账号仍允许点开断开。
   const body = Children.toArray(children).length > 0 || (!!toggle && !!actions);
-  const foldable = body && (!toggle || toggle.on || !!toggle.expand);
+  const foldable = body && (!toggle || toggle.on || !!toggle.expand || !!toggle.canExpand);
   const shown = foldable && open;
   return (
     <section className={`st ${shown ? 'open' : ''} ${foldable ? '' : 'st-nofold'} ${toggle ? 'st-switched' : ''} ${toggle?.disabled ? 'st-locked' : ''}`} id={`set-${id}`}>

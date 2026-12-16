@@ -273,8 +273,44 @@ func (d *Dispatcher) inLibrary(dev string) bool {
 	return ok && (l.track != 0 || l.key != "")
 }
 
+// stereoRelayLead 在说话音箱自身已开启且放行接管、且属于已实测确认立体声组合的副箱、
+// 同时主推音箱也在账号中并已开启且放行接管时，返回主推音箱。
+func (d *Dispatcher) stereoRelayLead(ctx context.Context, dev, mode string) (store.Device, bool) {
+	if d.Store == nil || mode != store.ModeTakeover || (d.Allowed != nil && !d.Allowed(dev)) {
+		return store.Device{}, false
+	}
+	pair, ok, err := d.Store.StereoPairForDevice(ctx, dev)
+	if err != nil || !ok || !pair.Active() || pair.PeerDeviceID != dev {
+		return store.Device{}, false
+	}
+	lead, err := d.Store.Device(ctx, pair.LeadDeviceID)
+	if err != nil || !lead.InAccount || lead.Mode != store.ModeTakeover || (d.Allowed != nil && !d.Allowed(lead.DeviceID)) {
+		return store.Device{}, false
+	}
+	return lead, true
+}
+
 // Follows reports that a speaker was asked for a song recently.
-func (d *Dispatcher) Follows(dev string) bool { _, ok := d.previous(dev); return ok }
+// 若说话音箱是已启用的立体声副箱（且主副双方均开启接管），同步检查主推音箱的跟进上下文，
+// 使「换个版本」「收藏这首」在任一只音箱上都能连贯命中。
+func (d *Dispatcher) Follows(dev string) bool {
+	if _, ok := d.previous(dev); ok {
+		return true
+	}
+	if d.Store == nil {
+		return false
+	}
+	ctx := context.Background()
+	dv, err := d.Store.Device(ctx, dev)
+	if err != nil || !dv.InAccount {
+		return false
+	}
+	if lead, ok := d.stereoRelayLead(ctx, dev, dv.Mode); ok {
+		_, leadOK := d.previous(lead.DeviceID)
+		return leadOK
+	}
+	return false
+}
 
 type generation struct {
 	n      int
@@ -377,8 +413,52 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 	h.HoldReplays() // what follows is put on while the speaker waits, not after it began this one again
 	// No Duration: a song the user paused must not be cut off by the clock. Its end is the
 	// speaker asking for the first byte again.
-	return Track{URL: h.URL, Label: h.Label, Fetched: h.Fetched(), Restarted: h.Restarted(), Release: h.Release,
-		Length: length, Lost: h.Lost, Resume: Resumer(h, tr), Seekable: h.Seekable(), MP3: converted}, true, nil
+	track := Track{URL: h.URL, Label: h.Label, Fetched: h.Fetched(), Restarted: h.Restarted(), Release: h.Release,
+		Length: length, Lost: h.Lost, Resume: d.resumerFor(dev, h, tr), Seekable: h.Seekable(), MP3: converted}
+	if d.Store != nil {
+		if srv, ok := d.Streams.(*stream.Server); ok {
+			if dv, e := d.Store.Device(context.Background(), dev); e == nil {
+				ApplyTrackRoute(&track, h, dv, srv)
+				// 若主线路是在家无损、备选线路是在外，且用户未显式关闭转码，首次切在外时按需快速准备 320k MP3 省流版本。
+				if rt.Match() != nil && !converted && h.Lossless() && !dv.MP3Off && track.AltRoute == store.RouteAway {
+					rel, lbl, awayBase := rt.Path, rt.Label(), srv.AwayBase()
+					track.AltPrepare = func(pctx context.Context) (Track, bool) {
+						if awayBase == "" {
+							return Track{}, false
+						}
+						tctx, cancel := context.WithTimeout(pctx, 3*time.Second)
+						defer cancel()
+						mh, merr := d.Streams.SongMP3(tctx, rel, lbl, length)
+						if merr != nil || mh == nil {
+							d.Streams.WarmMP3(rel)
+							return Track{}, false
+						}
+						Follow(mh, tr)
+						mh.HoldReplays()
+						return Track{
+							URL:       mh.URLWithBase(awayBase),
+							Route:     store.RouteAway,
+							Label:     mh.Label,
+							Fetched:   mh.Fetched(),
+							Restarted: mh.Restarted(),
+							Release:   mh.Release,
+							Length:    length,
+							Lost:      mh.Lost,
+							Resume:    d.resumerFor(dev, mh, tr),
+							Seekable:  mh.Seekable(),
+							MP3:       true,
+						}, true
+					}
+				}
+			}
+		}
+	}
+	return track, true, nil
+}
+
+func (d *Dispatcher) resumerFor(dev string, h *stream.Handle, tr *live.Trace) func(context.Context, time.Duration) (Track, time.Duration, error) {
+	srv, _ := d.Streams.(*stream.Server)
+	return RoutedResumer(h, tr, d.Store, dev, srv)
 }
 
 // mp3Wait is the longest a speaker waits for a conversion before it gets the original file.
@@ -442,6 +522,11 @@ func (d *Dispatcher) notKept(rt *routing.Route, why string) {
 
 // Resumer continues h's song from a point.
 func Resumer(h *stream.Handle, tr *live.Trace) func(context.Context, time.Duration) (Track, time.Duration, error) {
+	return RoutedResumer(h, tr, nil, "", nil)
+}
+
+// RoutedResumer 同 Resumer，接续的那一段也按音箱的取歌线路给地址。
+func RoutedResumer(h *stream.Handle, tr *live.Trace, st *store.Store, dev string, streams *stream.Server) func(context.Context, time.Duration) (Track, time.Duration, error) {
 	return func(ctx context.Context, at time.Duration) (Track, time.Duration, error) {
 		n, start, err := h.Resume(ctx, at)
 		if err != nil {
@@ -449,7 +534,13 @@ func Resumer(h *stream.Handle, tr *live.Trace) func(context.Context, time.Durati
 		}
 		Follow(n, tr)
 		n.HoldReplays()
-		return Track{URL: n.URL, Label: n.Label, Fetched: n.Fetched(), Restarted: n.Restarted(), Release: n.Release, Lost: n.Lost}, start, nil
+		track := Track{URL: n.URL, Label: n.Label, Fetched: n.Fetched(), Restarted: n.Restarted(), Release: n.Release, Lost: n.Lost}
+		if st != nil && streams != nil {
+			if d, err := st.Device(ctx, dev); err == nil {
+				ApplyTrackRoute(&track, n, d, streams)
+			}
+		}
+		return track, start, nil
 	}
 }
 
@@ -478,6 +569,18 @@ func (d *Dispatcher) Halt(dev string) {
 
 // OnCommand is the observer callback.
 func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, mode string) {
+	// 若说话的音箱本身已开启并放行接管，且是已实测确认的立体声副箱，将口令无缝归并到主推音箱执行，
+	// 同时在点歌时压住副箱的小爱抢答；若副箱处于观察模式或未放行，则只保留观察记录，绝不触发播放或静音。
+	heardFrom := c.DeviceID
+	stereoRelayed := false
+	stereoFromName := ""
+	if lead, ok := d.stereoRelayLead(ctx, c.DeviceID, mode); ok {
+		stereoFromName = d.name(c.DeviceID)
+		c.DeviceID = lead.DeviceID
+		hardware = lead.Hardware
+		mode = lead.Mode
+		stereoRelayed = true
+	}
 	ctx, current, done := d.begin(ctx, c.DeviceID)
 	defer done()
 	bg := context.WithoutCancel(ctx)
@@ -611,18 +714,29 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 	}
 	// Not a word of the answer, however long it takes to find the song.
 	unquiet := func(bool) {}
+	unquietPeer := func(bool) {}
 	if take && in.Music() {
 		unquiet = once(d.Engine.Quiet(c.DeviceID))
 		defer unquiet(true)
+		if stereoRelayed && heardFrom != c.DeviceID {
+			unquietPeer = once(d.Engine.Quiet(heardFrom))
+			defer unquietPeer(true)
+		}
 	}
 	// Whatever is asked for now, the list is over.
 	list := d.unqueue(c.DeviceID)
 	if p, ok := d.previous(c.DeviceID); ok {
 		ctx = routing.After(ctx, p)
 	}
+	if d.MP3 != nil && d.MP3(c.DeviceID) {
+		ctx = routing.PreferMP3(ctx)
+	}
 	rt := d.Router.Decide(ctx, in, c.Query)
 	rt.Preview = !take
 	if rt.Decision != routing.Native {
+		if stereoRelayed {
+			rt.Because("立体声", "从「%s」转到主推音箱「%s」立体声出声", stereoFromName, d.name(c.DeviceID))
+		}
 		rt.Because("出声", "%s", act())
 	} else {
 		rt.Because("交给小爱", "%s", rt.Reason)
@@ -704,7 +818,8 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 	var offset time.Duration
 	if rt.PositionMS > 0 && t.Seekable && t.Resume != nil {
 		if next, actual, seekErr := t.Resume(ctx, time.Duration(rt.PositionMS)*time.Millisecond); seekErr == nil {
-			t.URL, t.Fetched, t.Restarted, t.Lost, offset = next.URL, next.Fetched, next.Restarted, next.Lost, actual
+			t.startWith(next)
+			offset = actual
 		} else {
 			d.Log.Info("歌单　无法在音箱定位，从单集开头播放", "歌单", rt.List)
 		}

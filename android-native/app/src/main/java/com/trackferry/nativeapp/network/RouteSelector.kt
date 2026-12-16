@@ -61,14 +61,17 @@ class RouteSelector(
                 probe.ping(config.lanUrl.trimEnd('/'), timeoutMs)
             }
             if (lan != null && lan.reachable && matchesServerId(config.serverId, lan.serverId)) {
+                // 走手机流量时即使通过组网连到了在家地址，也一律按「在外」音质播放。
+                val effectiveQualityRoute = if (isOnWifi) "lan" else "wan"
+                val fallbackQuality = if (isOnWifi) config.lanQuality else config.wanQuality
                 return RouteStatus(
                     kind = RouteKind.Lan,
                     activeUrl = config.lanUrl.trimEnd('/'),
                     latencyMs = lan.latencyMs.coerceAtLeast(1),
                     serverId = lan.serverId.ifBlank { config.serverId },
-                    bannerMessage = "已切回局域网直连（${lan.latencyMs}ms）· 自动原音无损",
+                    bannerMessage = "当前走在家线路（${lan.latencyMs}ms）",
                     minClientProtocol = lan.minClientProtocol,
-            ) to routeQuality(config, "lan", config.lanQuality)
+                ) to routeQuality(config, effectiveQualityRoute, fallbackQuality)
             }
         }
 
@@ -82,7 +85,7 @@ class RouteSelector(
                     activeUrl = config.wanUrl.trimEnd('/'),
                     latencyMs = wan.latencyMs.coerceAtLeast(1),
                     serverId = wan.serverId.ifBlank { config.serverId },
-                    bannerMessage = "已切至公网反代（${wan.latencyMs}ms）· 已按链路自动选档",
+                    bannerMessage = "当前走在外线路（${wan.latencyMs}ms）",
                     minClientProtocol = wan.minClientProtocol,
                 ) to routeQuality(config, "wan", config.wanQuality)
             }
@@ -105,6 +108,12 @@ class RouteSelector(
             put("wan", config.wanQuality.key)
         } as? String
         return QualityTier.entries.firstOrNull { it.key == value } ?: fallback
+    }
+
+    /** 这个地址现在连得上，而且就是 [serverId] 这台。 */
+    suspend fun reaches(baseUrl: String, serverId: String): Boolean {
+        val r = withTimeoutOrNull(wanProbeTimeoutMs + 100L) { probe.ping(baseUrl.trimEnd('/'), wanProbeTimeoutMs) }
+        return r != null && r.reachable && matchesServerId(serverId, r.serverId)
     }
 
     private fun matchesServerId(expected: String, actual: String): Boolean {

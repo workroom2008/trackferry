@@ -54,16 +54,18 @@ const (
 
 // ClientDevice 表示已配对或已登录的通用原生客户端设备。
 type ClientDevice struct {
-	ID         string `json:"id"`
-	UserID     int64  `json:"user_id,omitempty"`
-	Name       string `json:"name"`
-	Platform   string `json:"platform"`
-	OSVersion  string `json:"os_version,omitempty"`
-	AppVersion string `json:"app_version,omitempty"`
-	PairedAt   string `json:"paired_at"`
-	LastSeenAt string `json:"last_seen_at,omitempty"`
-	LastLink   string `json:"last_link,omitempty"`
-	RevokedAt  string `json:"revoked_at,omitempty"`
+	ID            string `json:"id"`
+	UserID        int64  `json:"user_id,omitempty"`
+	Name          string `json:"name"`
+	Platform      string `json:"platform"`
+	OSVersion     string `json:"os_version,omitempty"`
+	AppVersion    string `json:"app_version,omitempty"`
+	PairedAt      string `json:"paired_at"`
+	LastSeenAt    string `json:"last_seen_at,omitempty"`
+	LastLink      string `json:"last_link,omitempty"`
+	SyncedAwayURL string `json:"synced_away_url,omitempty"`
+	SyncedAwayAt  string `json:"synced_away_at,omitempty"`
+	RevokedAt     string `json:"revoked_at,omitempty"`
 }
 
 // ClientPairing 表示一次 6 位码或二维码配对会话。
@@ -141,9 +143,9 @@ func (s *Store) CreateClientDevice(ctx context.Context, d ClientDevice, tokenHas
 func (s *Store) ClientDeviceByToken(ctx context.Context, tokenHash []byte) (ClientDevice, error) {
 	var d ClientDevice
 	err := s.rd.QueryRowContext(ctx, `
-		SELECT id, user_id, name, platform, os_version, app_version, paired_at, last_seen_at, last_link, revoked_at
+		SELECT id, user_id, name, platform, os_version, app_version, paired_at, last_seen_at, last_link, synced_away_url, synced_away_at, revoked_at
 		FROM client_devices WHERE token_hash = ? AND revoked_at = ''`, tokenHash).
-		Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.OSVersion, &d.AppVersion, &d.PairedAt, &d.LastSeenAt, &d.LastLink, &d.RevokedAt)
+		Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.OSVersion, &d.AppVersion, &d.PairedAt, &d.LastSeenAt, &d.LastLink, &d.SyncedAwayURL, &d.SyncedAwayAt, &d.RevokedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ClientDevice{}, ErrNotFound
 	}
@@ -154,9 +156,9 @@ func (s *Store) ClientDeviceByToken(ctx context.Context, tokenHash []byte) (Clie
 func (s *Store) ClientDevice(ctx context.Context, id string) (ClientDevice, error) {
 	var d ClientDevice
 	err := s.rd.QueryRowContext(ctx, `
-		SELECT id, user_id, name, platform, os_version, app_version, paired_at, last_seen_at, last_link, revoked_at
+		SELECT id, user_id, name, platform, os_version, app_version, paired_at, last_seen_at, last_link, synced_away_url, synced_away_at, revoked_at
 		FROM client_devices WHERE id = ?`, id).
-		Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.OSVersion, &d.AppVersion, &d.PairedAt, &d.LastSeenAt, &d.LastLink, &d.RevokedAt)
+		Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.OSVersion, &d.AppVersion, &d.PairedAt, &d.LastSeenAt, &d.LastLink, &d.SyncedAwayURL, &d.SyncedAwayAt, &d.RevokedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ClientDevice{}, ErrNotFound
 	}
@@ -166,7 +168,7 @@ func (s *Store) ClientDevice(ctx context.Context, id string) (ClientDevice, erro
 // ClientDevices 列出所有未吊销的客户端设备，按最近活跃时间与配对时间倒序排列。
 func (s *Store) ClientDevices(ctx context.Context) ([]ClientDevice, error) {
 	rows, err := s.rd.QueryContext(ctx, `
-		SELECT id, user_id, name, platform, os_version, app_version, paired_at, last_seen_at, last_link, revoked_at
+		SELECT id, user_id, name, platform, os_version, app_version, paired_at, last_seen_at, last_link, synced_away_url, synced_away_at, revoked_at
 		FROM client_devices WHERE revoked_at = ''
 		ORDER BY CASE WHEN last_seen_at = '' THEN paired_at ELSE last_seen_at END DESC, id`)
 	if err != nil {
@@ -176,7 +178,7 @@ func (s *Store) ClientDevices(ctx context.Context) ([]ClientDevice, error) {
 	out := []ClientDevice{}
 	for rows.Next() {
 		var d ClientDevice
-		if err := rows.Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.OSVersion, &d.AppVersion, &d.PairedAt, &d.LastSeenAt, &d.LastLink, &d.RevokedAt); err != nil {
+		if err := rows.Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.OSVersion, &d.AppVersion, &d.PairedAt, &d.LastSeenAt, &d.LastLink, &d.SyncedAwayURL, &d.SyncedAwayAt, &d.RevokedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -187,7 +189,7 @@ func (s *Store) ClientDevices(ctx context.Context) ([]ClientDevice, error) {
 // ClientDevicesByUser 列出指定用户未吊销的客户端设备。
 func (s *Store) ClientDevicesByUser(ctx context.Context, userID int64) ([]ClientDevice, error) {
 	rows, err := s.rd.QueryContext(ctx, `
-		SELECT id, user_id, name, platform, os_version, app_version, paired_at, last_seen_at, last_link, revoked_at
+		SELECT id, user_id, name, platform, os_version, app_version, paired_at, last_seen_at, last_link, synced_away_url, synced_away_at, revoked_at
 		FROM client_devices WHERE user_id = ? AND revoked_at = ''
 		ORDER BY CASE WHEN last_seen_at = '' THEN paired_at ELSE last_seen_at END DESC, id`, userID)
 	if err != nil {
@@ -197,7 +199,7 @@ func (s *Store) ClientDevicesByUser(ctx context.Context, userID int64) ([]Client
 	out := []ClientDevice{}
 	for rows.Next() {
 		var d ClientDevice
-		if err := rows.Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.OSVersion, &d.AppVersion, &d.PairedAt, &d.LastSeenAt, &d.LastLink, &d.RevokedAt); err != nil {
+		if err := rows.Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.OSVersion, &d.AppVersion, &d.PairedAt, &d.LastSeenAt, &d.LastLink, &d.SyncedAwayURL, &d.SyncedAwayAt, &d.RevokedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -210,8 +212,8 @@ func (s *Store) RenameClientDevice(ctx context.Context, id, name string) (Client
 	var d ClientDevice
 	err := s.db.QueryRowContext(ctx, `
 		UPDATE client_devices SET name = ? WHERE id = ? AND revoked_at = ''
-		RETURNING id, user_id, name, platform, os_version, app_version, paired_at, last_seen_at, last_link, revoked_at`, name, id).
-		Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.OSVersion, &d.AppVersion, &d.PairedAt, &d.LastSeenAt, &d.LastLink, &d.RevokedAt)
+		RETURNING id, user_id, name, platform, os_version, app_version, paired_at, last_seen_at, last_link, synced_away_url, synced_away_at, revoked_at`, name, id).
+		Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.OSVersion, &d.AppVersion, &d.PairedAt, &d.LastSeenAt, &d.LastLink, &d.SyncedAwayURL, &d.SyncedAwayAt, &d.RevokedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ClientDevice{}, ErrNotFound
 	}
@@ -273,6 +275,13 @@ func (s *Store) RevokeClientDeviceForUser(ctx context.Context, userID int64, id 
 func (s *Store) TouchClientDevice(ctx context.Context, id, link string, at time.Time) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE client_devices SET last_seen_at = ?, last_link = ? WHERE id = ? AND revoked_at = ''`,
 		at.UTC().Format(time.RFC3339), link, id)
+	return err
+}
+
+// SetClientDeviceSyncedAway 记录客户端已收到并落盘的在外地址及上报时间。
+func (s *Store) SetClientDeviceSyncedAway(ctx context.Context, id, awayURL string, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE client_devices SET synced_away_url = ?, synced_away_at = ? WHERE id = ? AND revoked_at = ''`,
+		awayURL, at.UTC().Format(time.RFC3339), id)
 	return err
 }
 

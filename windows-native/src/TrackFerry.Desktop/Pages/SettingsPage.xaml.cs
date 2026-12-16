@@ -560,19 +560,19 @@ public sealed partial class SettingsPage : Page
             {
                 foreach (var ms in snap.MediaServers)
                 {
-                    var state = ms.Linked ? (ms.Ready ? "已连接" : "已停用") : "未连接";
+                    var state = ms.Linked ? (ms.Enabled ? "已连接" : "已停用") : "未连接";
                     switch (ms.Kind.ToLowerInvariant())
                     {
                         case "navidrome":
                             NavidromeStateText.Text = state;
-                            NavidromeEnableSwitch.IsOn = ms.Ready;
+                            NavidromeEnableSwitch.IsOn = ms.Enabled;
                             NavidromeUrlBox.Text = ms.Url;
                             NavidromeUserBox.Text = ms.User;
                             NavidromeUnlinkBtn.Visibility = ms.Linked ? Visibility.Visible : Visibility.Collapsed;
                             break;
                         case "jellyfin":
                             JellyfinStateText.Text = state;
-                            JellyfinEnableSwitch.IsOn = ms.Ready;
+                            JellyfinEnableSwitch.IsOn = ms.Enabled;
                             JellyfinUrlBox.Text = ms.Url;
                             JellyfinUserBox.Text = ms.User;
                             SelectComboByTag(JellyfinAuthModeCombo, ms.UsesKey ? "key" : "password");
@@ -581,7 +581,7 @@ public sealed partial class SettingsPage : Page
                             break;
                         case "emby":
                             EmbyStateText.Text = state;
-                            EmbyEnableSwitch.IsOn = ms.Ready;
+                            EmbyEnableSwitch.IsOn = ms.Enabled;
                             EmbyUrlBox.Text = ms.Url;
                             EmbyUserBox.Text = ms.User;
                             SelectComboByTag(EmbyAuthModeCombo, ms.UsesKey ? "key" : "password");
@@ -662,13 +662,22 @@ public sealed partial class SettingsPage : Page
             CastFormatCombo.IsEnabled = canCastMp3;
             FfmpegWarnText.Visibility = canCastMp3 ? Visibility.Collapsed : Visibility.Visible;
             var savedConn = _services.LoadSavedServerConfig();
-            SelectComboByTag(ClientWanQualityCombo, savedConn?.WanQuality switch
+            var hasBothRoutes = savedConn is not null && !string.IsNullOrWhiteSpace(savedConn.LanUrl) && !string.IsNullOrWhiteSpace(savedConn.WanUrl);
+            var onlyAwayRoute = savedConn is not null && string.IsNullOrWhiteSpace(savedConn.LanUrl) && !string.IsNullOrWhiteSpace(savedConn.WanUrl);
+            static string QualityToTag(AudioQuality? q, string fallback) => q switch
             {
                 AudioQuality.Original => "original",
                 AudioQuality.High320 => "320",
+                AudioQuality.Standard192 => "192",
                 AudioQuality.Low128 => "128",
-                _ => "192"
-            });
+                _ => fallback
+            };
+            ClientLanQualityCombo.Header = hasBothRoutes ? "在家" : "音质";
+            ClientLanQualityCombo.Visibility = onlyAwayRoute ? Visibility.Collapsed : Visibility.Visible;
+            ClientWanQualityCombo.Header = hasBothRoutes ? "在外" : "音质";
+            ClientWanQualityCombo.Visibility = hasBothRoutes || onlyAwayRoute ? Visibility.Visible : Visibility.Collapsed;
+            SelectComboByTag(ClientLanQualityCombo, QualityToTag(savedConn?.LanQuality, "original"));
+            SelectComboByTag(ClientWanQualityCombo, QualityToTag(savedConn?.WanQuality, "320"));
             UpdateQualitySummaryText();
 
             // 7. 小米账号
@@ -681,11 +690,15 @@ public sealed partial class SettingsPage : Page
                 : "尚未关联小米账号";
             XiaomiUnlinkBtn.Visibility = snap.Xiaomi.Linked ? Visibility.Visible : Visibility.Collapsed;
 
-            // 8. 音箱取歌地址
+            // 8. 音箱取歌地址与在外地址
             PublicBaseUrlBox.Text = snap.PublicBaseUrl;
             AddressSummaryText.Text = string.IsNullOrWhiteSpace(snap.PublicBaseUrl)
                 ? "还没有设置"
                 : snap.PublicUrlFrom == "config" ? $"{snap.PublicBaseUrl}（安装时的地址）" : snap.PublicBaseUrl;
+            if (AwayBaseUrlBox is not null)
+            {
+                _ = RefreshAwayStateAsync(savedConn?.WanUrl ?? "");
+            }
 
             // 9. 听歌识别
             if (snap.Listening is { } ls)
@@ -1687,10 +1700,20 @@ public sealed partial class SettingsPage : Page
 
     private async void OnUnlinkFeiniuClick(object sender, RoutedEventArgs e)
     {
+        var btn = sender as Button;
+        if (btn is not null && !btn.IsEnabled) return;
         if (!await ConfirmAsync("断开飞牛音乐", "断开后会删除飞牛登录凭据并停止扫描，确定继续吗？")) return;
-        var res = await _services.ApiClient.UnlinkFeiniuAsync();
-        NotifyFeedback(res.Message);
-        await RefreshServerAdminAsync();
+        if (btn is not null) btn.IsEnabled = false;
+        try
+        {
+            var res = await _services.ApiClient.UnlinkFeiniuAsync();
+            NotifyFeedback(res.Message);
+            await RefreshServerAdminAsync();
+        }
+        finally
+        {
+            if (btn is not null) btn.IsEnabled = true;
+        }
     }
 
     private async void OnMediaServerEnableToggled(object sender, RoutedEventArgs e)
@@ -1753,11 +1776,19 @@ public sealed partial class SettingsPage : Page
 
     private async void OnUnlinkMediaLibClick(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button btn || btn.Tag is not string kind) return;
+        if (sender is not Button btn || btn.Tag is not string kind || !btn.IsEnabled) return;
         if (!await ConfirmAsync($"断开 {kind}", $"确定断开 {kind} 曲库服务器连接吗？")) return;
-        var res = await _services.ApiClient.UnlinkMediaServerAsync(kind);
-        NotifyFeedback(res.Message);
-        await RefreshServerAdminAsync();
+        btn.IsEnabled = false;
+        try
+        {
+            var res = await _services.ApiClient.UnlinkMediaServerAsync(kind);
+            NotifyFeedback(res.Message);
+            await RefreshServerAdminAsync();
+        }
+        finally
+        {
+            btn.IsEnabled = true;
+        }
     }
 
     private async void OnScanEveryChanged(object sender, SelectionChangedEventArgs e)
@@ -2078,6 +2109,126 @@ public sealed partial class SettingsPage : Page
         PublicUrlCheckText.Visibility = Visibility.Collapsed;
         NotifyFeedback(res.Message);
         await RefreshServerAdminAsync();
+    }
+
+    private async void OnSaveAwayUrlClick(object sender, RoutedEventArgs e)
+    {
+        var raw = AwayBaseUrlBox?.Text?.Trim() ?? "";
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            NotifyFeedback("请填一个在外面能打开 TrackFerry 的网址，例如 https://music.example.com");
+            return;
+        }
+        var chk = await _services.ApiClient.CheckNetworkAsync(raw);
+        if (AwayUrlCheckText is not null)
+        {
+            AwayUrlCheckText.Visibility = Visibility.Visible;
+            AwayUrlCheckText.Text = chk.Message;
+        }
+        if (chk.Status == "other_service")
+        {
+            NotifyFeedback(chk.Message);
+            return;
+        }
+        var allowHttp = false;
+        if (chk.InsecureHttp)
+        {
+            allowHttp = await ConfirmAsync("未加密连接确认", "这个网址是公网 HTTP，没有加密，密码可能被看到。仍要保存吗？");
+            if (!allowHttp) return;
+        }
+        var forceUnverified = false;
+        string? verifyId = null;
+        if (!chk.CanSave)
+        {
+            (var proceed, verifyId) = await VerifyAwayWithPhoneAsync(chk.Url, chk.Message);
+            if (!proceed) return;
+            forceUnverified = verifyId is null;
+        }
+        var res = await _services.ApiClient.SaveAwayUrlAsync(chk.Url, chk.ClientOk, chk.StreamOk, chk.CanSave, allowHttp, forceUnverified, verifyId);
+        NotifyFeedback(res.Message);
+        if (res.Ok)
+        {
+            await _services.SyncServerAddressesAsync();
+            await RefreshServerAdminAsync();
+        }
+    }
+
+    /// <summary>从家里连不上时，让手机用流量扫码打开一次。手机打开了就返回验证编号；也可以先不验证就保存。</summary>
+    private async Task<(bool Proceed, string? VerifyId)> VerifyAwayWithPhoneAsync(string url, string message)
+    {
+        if (await _services.ApiClient.StartNetworkVerifyAsync(url) is not { } session)
+            return (await ConfirmAsync("从家里连不上", message + "\n\n要仍然保存（先标记为「还没验证」）吗？"), null);
+        using var cts = new CancellationTokenSource();
+        var status = new TextBlock { Text = "关掉手机 Wi-Fi，用相机扫一下。手机能打开就说明在外面可以用。", FontSize = 13, TextWrapping = TextWrapping.Wrap };
+        var panel = new StackPanel { Spacing = 10, MinWidth = 360 };
+        panel.Children.Add(new TextBlock { Text = message, FontSize = 13, TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(new Border
+        {
+            Background = new SolidColorBrush(Colors.White),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(10),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Child = new Image { Width = 200, Height = 200, Stretch = Stretch.Uniform, Source = await QrCodeHelper.RenderAsync(session.Url, 10) }
+        });
+        panel.Children.Add(status);
+        var dlg = new ContentDialog
+        {
+            Title = "用手机流量试一下", Content = panel, PrimaryButtonText = "仍然保存", CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot
+        };
+        var verified = false;
+        async Task Poll()
+        {
+            try
+            {
+                while (true)
+                {
+                    await Task.Delay(2000, cts.Token);
+                    var (done, expired) = await _services.ApiClient.PollNetworkVerifyAsync(session.Id, cts.Token);
+                    if (done) { verified = true; dlg.Hide(); return; }
+                    if (expired) { status.Text = "二维码已过期，请关闭后重新检测。"; return; }
+                }
+            }
+            catch (OperationCanceledException) { }
+        }
+        var polling = Poll();
+        var choice = await dlg.ShowAsync();
+        cts.Cancel();
+        await polling;
+        return verified ? (true, session.Id) : (choice == ContentDialogResult.Primary, null);
+    }
+
+    /// <summary>在外地址以服务端为准，并显示还没验证、各设备是否就绪。</summary>
+    private async Task RefreshAwayStateAsync(string localAway)
+    {
+        var net = await _services.ApiClient.GetNetworkStateAsync();
+        var away = net?.AwayUrl ?? localAway;
+        AwayBaseUrlBox.Text = away;
+        DeleteAwayUrlBtn.Visibility = string.IsNullOrWhiteSpace(away) ? Visibility.Collapsed : Visibility.Visible;
+        var lines = new List<string>();
+        if (net is not null && away.Length > 0)
+        {
+            if (!net.AwayVerified)
+                lines.Add(net.AwayInUse.Length > 0 ? $"还没验证，各设备先继续用 {net.AwayInUse}" : "还没验证");
+            foreach (var (name, state) in net.Devices)
+                lines.Add($"{name}　{state switch { "ready" => "已就绪", "need_update" => "需要更新", _ => "在家打开一次" }}");
+        }
+        AwayStateText.Text = string.Join("\n", lines);
+        AwayStateText.Visibility = lines.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void OnDeleteAwayUrlClick(object sender, RoutedEventArgs e)
+    {
+        var usingAway = _services.RouteManager.CurrentRoute == NetworkRouteKind.WanHttps;
+        var tip = usingAway ? "你现在就在用它，删除后这台设备会断开。" : "删除后，在外面就打不开了。";
+        if (!await ConfirmAsync("删除在外地址", tip)) return;
+        var res = await _services.ApiClient.DeleteAwayUrlAsync();
+        NotifyFeedback(res.Message);
+        if (res.Ok)
+        {
+            await _services.SyncServerAddressesAsync();
+            await RefreshServerAdminAsync();
+        }
     }
 
     private void ApplyListeningVisibility()
@@ -3180,10 +3331,32 @@ public sealed partial class SettingsPage : Page
         if (res.Ok) await RefreshServerAdminAsync();
     }
 
+    private void OnClientLanQualityChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isInitializing) return;
+        var tag = GetSelectedTag(ClientLanQualityCombo) ?? "original";
+        var q = tag switch
+        {
+            "320" => AudioQuality.High320,
+            "192" => AudioQuality.Standard192,
+            "128" => AudioQuality.Low128,
+            _ => AudioQuality.Original
+        };
+        var saved = _services.LoadSavedServerConfig();
+        if (saved is not null)
+        {
+            var updated = saved with { LanQuality = q };
+            _services.SaveServerConfig(updated);
+            _services.RouteManager.Configure(updated);
+            _services.CoreRepository.ConfigureServer(updated);
+        }
+        NotifyFeedback($"在家音质已设为：{(tag == "original" ? "原文件" : tag + "k")}");
+    }
+
     private void OnClientWanQualityChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_isInitializing) return;
-        var tag = GetSelectedTag(ClientWanQualityCombo) ?? "192";
+        var tag = GetSelectedTag(ClientWanQualityCombo) ?? "320";
         var q = tag switch
         {
             "original" => AudioQuality.Original,
@@ -3196,9 +3369,10 @@ public sealed partial class SettingsPage : Page
         {
             var updated = saved with { WanQuality = q };
             _services.SaveServerConfig(updated);
+            _services.RouteManager.Configure(updated);
             _services.CoreRepository.ConfigureServer(updated);
         }
-        NotifyFeedback($"本机公网串流音质已设为：{tag}");
+        NotifyFeedback($"在外音质已设为：{(tag == "original" ? "原文件" : tag + "k")}");
     }
 
     private void OnAcquirePreviewInputsChanged(object sender, SelectionChangedEventArgs e) => UpdateAcquirePathPreview();
@@ -3396,16 +3570,30 @@ public sealed partial class SettingsPage : Page
 
     private async Task<bool> ConfirmAsync(string title, string message)
     {
-        var dlg = new ContentDialog
+        var root = XamlRoot ?? Content?.XamlRoot ?? _services.MainWindow?.Content?.XamlRoot;
+        if (root is null)
         {
-            Title = title,
-            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
-            PrimaryButtonText = "确定",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close,
-            XamlRoot = XamlRoot
-        };
-        return await dlg.ShowAsync() == ContentDialogResult.Primary;
+            NotifyFeedback("无法弹出确认窗口，请稍后重试。");
+            return false;
+        }
+        try
+        {
+            var dlg = new ContentDialog
+            {
+                Title = title,
+                Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
+                PrimaryButtonText = "确定",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = root
+            };
+            return await dlg.ShowAsync() == ContentDialogResult.Primary;
+        }
+        catch (Exception ex)
+        {
+            NotifyFeedback($"确认窗口打开失败：{ex.Message}");
+            return false;
+        }
     }
 
     private async Task<string?> SaveTextFileAsync(string suggestedName, string ext, string content)

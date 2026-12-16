@@ -188,6 +188,16 @@ func (h *Hub) Pulse(p Pulse) {
 	h.send("pulse", p)
 }
 
+// Broadcast 向所有已订阅的实时通道客户端广播一条自定义事件（如网络地址变更或扫码验证完成）。
+func (h *Hub) Broadcast(event string, data any) {
+	if h == nil || event == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.send(event, data)
+}
+
 // Begin starts a flow.
 func (h *Hub) Begin(f Flow) *Trace {
 	if h == nil {

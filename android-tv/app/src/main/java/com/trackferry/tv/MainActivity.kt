@@ -94,11 +94,26 @@ class MainActivity : ComponentActivity() {
                 saved = withContext(Dispatchers.IO) { credentials.load() }
                 val previous = saved
                 if (previous != null) {
-                    try {
-                        val server = withContext(Dispatchers.IO) { TvClient.probe(previous.server.address, previous.server.pin, previous.server.web) }
-                        useLink(previous.copy(server = server))
-                    } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { page = Page.Setup }
+                    // 先试在家地址（局域网直连），不通再试在外地址（系统证书校验），均核对服务端指纹 pin。
+                    val ordered = listOfNotNull(previous.server, previous.alternate).sortedBy { if (it.web) 1 else 0 }
+                    var matched: TvLink? = null
+                    for (cand in ordered) {
+                        try {
+                            val server = withContext(Dispatchers.IO) { TvClient.probe(cand.address, previous.server.pin, cand.web) }
+                            val other = ordered.firstOrNull { it.address != cand.address }
+                            matched = previous.copy(server = server, alternate = other)
+                            break
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            continue
+                        }
+                    }
+                    if (matched != null) {
+                        useLink(matched)
+                    } else {
+                        page = Page.Setup
+                    }
                 } else page = Page.Setup
             }
         }
@@ -141,7 +156,9 @@ class MainActivity : ComponentActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
-    private fun paired(link: TvLink) {
+    private fun paired(new: TvLink) {
+        // 重新配对同一台服务器时，音质照旧
+        val link = saved?.takeIf { it.server.pin == new.server.pin }?.let { new.copy(homeKbps = it.homeKbps, awayKbps = it.awayKbps) } ?: new
         lifecycleScope.launch {
             try {
                 withContext(Dispatchers.IO) { credentials.save(link) }
@@ -161,6 +178,24 @@ class MainActivity : ComponentActivity() {
         page = Page.Library
         // 服务器的名字和角标先拉一次：直接进搜索、播放页时来源图标和名字就是对的
         lifecycleScope.launch(Dispatchers.IO) { current.sourceLabels() }
+        syncAlternate(current)
+    }
+
+    /** 连上后静默存下服务端的另一个地址（在家、在外），不用重新配对。 */
+    private fun syncAlternate(current: NasConnection) {
+        lifecycleScope.launch {
+            try {
+                val info = withContext(Dispatchers.IO) { current.network() }
+                val now = NasPlayback.connection?.takeIf { it.link.token == current.link.token && it.link.server == current.link.server } ?: return@launch
+                val alternate = now.link.nextAlternate(info)
+                if (alternate == now.link.alternate) return@launch
+                val link = now.link.copy(alternate = alternate)
+                withContext(Dispatchers.IO) { credentials.save(link) }
+                if (NasPlayback.connection !== now) return@launch
+                NasConnection(link).let { NasPlayback.connection = it; NasPlayback.relocated.value = it }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* 旧版服务端没有这个接口，或暂时不通，下次再同步 */ }
+        }
     }
 
     private fun forget() {

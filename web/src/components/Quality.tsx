@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { api, ApiError, type SongTech, type SongVersion } from '../api';
 import { length, singer } from '../copy';
+import { useHere } from '../here';
 import { isServer, onlineFrom, resolveOrigin, sourceDisplayName, sourceTooltip, stopLabel } from '../route';
 import { Sheet } from './Sheet';
 import { ServerLogo, SourceIcon } from './SourceIcon';
@@ -163,9 +164,13 @@ function Versions({ song, current, onPick, rate, onClose }: { song: QualityRef; 
 
 /** The web player's 音质: smaller copies for a slow or far connection, chosen per browser. */
 function RatePicker({ rate }: { rate: RateChoice }) {
+  const h = useHere();
+  const scopeNote = h.hasBothRoutes
+    ? (h.route === 'away' ? '出门时用这个音质，回家会换回来' : '在家时用这个音质')
+    : '只管这台设备上的网页播放器';
   return (
     <section className="rate-pick" aria-label="本机音质">
-      <div className="rate-head"><b>本机音质</b><small>只管这台设备上的网页播放器</small></div>
+      <div className="rate-head"><b>本机音质</b><small>{scopeNote}</small></div>
       <div className="segmented rate-seg" role="radiogroup">
         {rate.rates.map((k) => (
           <button key={k} type="button" role="radio" aria-checked={k === rate.value} className={`seg${k === rate.value ? ' on' : ''}`} onClick={() => rate.pick(k)}>

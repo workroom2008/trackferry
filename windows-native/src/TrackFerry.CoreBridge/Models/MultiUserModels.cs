@@ -34,7 +34,9 @@ public sealed record ClientCanInfo(
 /// GET /api/client/v1/me 完整响应。
 /// </summary>
 public sealed record ClientMeInfo(ClientUserInfo User, ClientCanInfo Can, string ExperienceMode = "legacy",
-    bool CanChangeMode = false, string ServerId = "")
+    bool CanChangeMode = false, string ServerId = "",
+    string NetworkHomeUrl = "", string NetworkAwayUrl = "", bool NetworkCanTranscode = true,
+    IReadOnlyList<string>? NetworkAwayRemoved = null)
 {
     public bool IsLocalPlayer => ExperienceMode == "local_player";
     public bool CanUseHomeControl => ExperienceMode is "home_control" or "legacy";

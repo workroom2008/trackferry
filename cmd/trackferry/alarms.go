@@ -100,6 +100,7 @@ func setupAlarms(
 						URL: h.URL, Label: h.Label, Fetched: h.Fetched(), Restarted: h.Restarted(),
 						Duration: h.Duration, Length: h.Duration, Lost: h.Lost,
 					}
+					takeover.ApplyTrackRoute(&track, h, d, streams)
 					err = nil
 				}
 			}

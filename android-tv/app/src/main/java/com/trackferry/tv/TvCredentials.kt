@@ -29,13 +29,24 @@ internal class TvCredentials(context: Context) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data.copyOfRange(0, 12)))
         val saved = JSONObject(cipher.doFinal(data.copyOfRange(12, data.size)).toString(Charsets.UTF_8))
-        TvLink(Server(saved.getString("url").toHttpUrl(), saved.getString("name"), saved.getString("pin"), saved.optBoolean("web")), saved.getString("token"))
+        val primary = Server(saved.getString("url").toHttpUrl(), saved.getString("name"), saved.getString("pin"), saved.optBoolean("web"))
+        val altUrl = saved.optString("alt_url", "").trim()
+        val alternate = altUrl.takeIf { it.isNotEmpty() }?.let {
+            runCatching { Server(it.toHttpUrl(), primary.name, primary.pin, saved.optBoolean("alt_web", !primary.web)) }.getOrNull()
+        }
+        val homeKbps = saved.optInt("home_kbps", 0).takeIf { it in listOf(0, 320, 192, 128) } ?: 0
+        val awayKbps = saved.optInt("away_kbps", 320).takeIf { it in listOf(0, 320, 192, 128) } ?: 320
+        TvLink(primary, saved.getString("token"), alternate = alternate, homeKbps = homeKbps, awayKbps = awayKbps)
     }.getOrNull()
     fun save(link: TvLink) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val payload = JSONObject().put("url", link.server.address.toString()).put("name", link.server.name)
             .put("pin", link.server.pin).put("web", link.server.web).put("token", link.token)
+            .put("home_kbps", link.homeKbps).put("away_kbps", link.awayKbps)
+        link.alternate?.let { alt ->
+            payload.put("alt_url", alt.address.toString()).put("alt_web", alt.web)
+        }
         val blob = cipher.iv + cipher.doFinal(payload.toString().toByteArray())
         check(preferences.edit().putString("link", Base64.encodeToString(blob, Base64.NO_WRAP)).commit()) { "无法保存电视配对" }
     }

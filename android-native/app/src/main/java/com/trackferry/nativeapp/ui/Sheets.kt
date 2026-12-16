@@ -723,6 +723,7 @@ internal fun TrackMenuSheetContent(
     val app = remember(context) { context.applicationContext as? TrackFerryApp }
     val scope = rememberCoroutineScope()
     var acquireNote by remember(track.id) { mutableStateOf<String?>(null) }
+    var acquireBusy by remember(track.id) { mutableStateOf(false) }
     val isOnlineTrack = track.sourceKey != "library" && track.sourceKey.isNotBlank()
     val artists = remember(track.artist) {
         track.artist.split("/", "、", "&", " feat. ", " ft. ", " Feat. ")
@@ -853,9 +854,11 @@ internal fun TrackMenuSheetContent(
                     icon = TfIcon.Download,
                     label = acquireNote ?: "转存到曲库",
                     onClick = {
+                        if (acquireBusy) return@TrackMenuActionRow
                         if (!AdminApiHelper.isLive(app)) {
                             acquireNote = "已加入转存队列（演示）"
                         } else {
+                            acquireBusy = true
                             acquireNote = "正在提交转存…"
                             scope.launch {
                                 val cleanKey = track.id.removePrefix("online:").let { raw ->
@@ -868,8 +871,12 @@ internal fun TrackMenuSheetContent(
                                     .put("album", track.album)
                                 val body = JSONObject().put("songs", JSONArray().put(songObj))
                                 AdminApiHelper.requestJson(app, "POST", "/api/acquire/tasks", body)
-                                    .onSuccess { acquireNote = "已加入转存队列" }
+                                    .onSuccess { res ->
+                                        val firstStatus = res.optJSONArray("tasks")?.optJSONObject(0)?.optString("status").orEmpty()
+                                        acquireNote = if (firstStatus == "existed") "曲库里已经有了" else "已加入转存队列"
+                                    }
                                     .onFailure { acquireNote = it.message ?: "转存提交失败" }
+                                acquireBusy = false
                             }
                         }
                     },
@@ -3647,8 +3654,15 @@ internal fun QualitySheetContent(
                     fontSize = DesignTokens.TypeSize.caption,
                     fontWeight = FontWeight.SemiBold,
                 )
+                val hasBothRoutes = app?.hasBothRoutes() == true
+                val awayNow = app?.isAwayQualityContext() == true
+                val routeHint = when {
+                    hasBothRoutes && awayNow -> "出门时用这个音质，回家会换回来"
+                    hasBothRoutes -> "在家时用这个音质"
+                    else -> "只管这台设备上的本机播放器"
+                }
                 Text(
-                    text = "只管这台设备上的本机播放器",
+                    text = routeHint,
                     color = palette.ink2,
                     fontSize = DesignTokens.TypeSize.micro,
                     maxLines = 1,

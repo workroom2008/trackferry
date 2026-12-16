@@ -20,8 +20,10 @@ import { SourceIcon } from '../components/SourceIcon';
 import { useInstall } from '../pwa';
 import { Signature } from '../components/Signature';
 import { Playing } from '../components/Playing';
+import { VoiceFormat } from '../components/VoiceFormat';
 import { Listening } from '../components/Listening';
 import { AddressCard } from '../components/AddressCard';
+import { ConnectionCard } from '../components/ConnectionCard';
 import { ThisDevice } from '../components/ThisDevice';
 import { Sources } from '../components/Sources';
 import { QualityCard } from '../components/QualityCard';
@@ -182,6 +184,7 @@ export function Account({ account, devices = [], build, startScanning, onChanged
         {modeOpen && <ModeSheet session={session} {...modeActions} close={() => setModeOpen(false)} />}
       </>}
       <QualityCard />
+      <ConnectionCard />
       </SettingGroup>
 
       {canSettings && (
@@ -217,6 +220,7 @@ export function Account({ account, devices = [], build, startScanning, onChanged
       <AddressCard onLight={addressLight} />
       <Listening />
       <Playing />
+      <VoiceFormat />
       </SettingGroup>
       )}
 

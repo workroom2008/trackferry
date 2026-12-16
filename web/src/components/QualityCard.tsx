@@ -25,6 +25,7 @@ export function QualityCard() {
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     api.library().then((r) => { setQuality(r.quality ?? null); setConv(convOf(r.ffmpeg, r.server_mp3)); setLib({ cast: !!r.cast_mp3, ffmpeg: !!r.ffmpeg, server: !!r.server_mp3 }); }).catch(() => {});
+    api.network().then((n) => here.setRouteContext(n.current_route, n.has_both)).catch(() => {});
     api.devices().then((r) => setDevices(r.devices)).catch(() => {});
     if (canSettings) api.servers().then((r) => setServers(r.servers)).catch(() => {});
   }, [canSettings]);
@@ -47,16 +48,31 @@ export function QualityCard() {
   const converting = speakers.filter((d) => d.mp3).length;
   const kbps = conv === 'none' ? 0 : h.kbps;
   const canCast = !!lib && (lib.ffmpeg || lib.server);
-  const says = [kbps ? `网页 ${kbps}k${lib?.ffmpeg && h.codec === 'aac' ? ' AAC' : ''}` : '网页原文件', lib?.cast ? '投屏 MP3' : '', converting ? `${converting} 台音箱转 MP3` : '', quality === 'standard' ? '线上省流量' : ''].filter(Boolean).join(' · ');
+  const says = [
+    kbps ? `网页${h.hasBothRoutes ? (h.route === 'away' ? '（在外）' : '（在家）') : ''} ${kbps}k${lib?.ffmpeg && h.codec === 'aac' ? ' AAC' : ''}` : `网页${h.hasBothRoutes ? (h.route === 'away' ? '（在外）' : '（在家）') : ''}原文件`,
+    lib?.cast ? '投屏 MP3' : '',
+    converting ? `${converting} 台音箱转 MP3` : '',
+    quality === 'standard' ? '线上省流量' : '',
+  ].filter(Boolean).join(' · ');
 
   return (
     <Setting id="quality" icon={<NotesIcon />} title="音质" says={says}>
       <section className="q-tile">
         <header><b>曲库</b><em>音乐文件夹、飞牛、Navidrome、Jellyfin、Emby</em></header>
-        <Row title="网页播放" hint={kbps ? `比 ${kbps}k 大的先转小再放` : '只管这台设备的浏览器'}>
-          <Seg label="网页播放的码率" value={kbps} onPick={(k) => here.quality(k)}
-            options={hereRates.map((k) => ({ value: k, label: k ? <>{k}<small>k</small></> : '原文件', off: k !== 0 && conv === 'none' }))} />
-        </Row>
+        {h.hasBothRoutes ? (
+          <Row
+            title={h.route === 'away' ? '网页播放（当前：在外）' : '网页播放（当前：在家）'}
+            hint={kbps ? `当前网址超过 ${kbps}k 先转小再放（浏览器按不同网址独立保存）` : '当前网址照原文件放（浏览器按不同网址独立保存）'}
+          >
+            <Seg label="当前网址的网页播放码率" value={kbps} onPick={(k) => here.setRouteQuality(h.route, k)}
+              options={hereRates.map((k) => ({ value: k, label: k ? <>{k}<small>k</small></> : '原文件', off: k !== 0 && conv === 'none' }))} />
+          </Row>
+        ) : (
+          <Row title="网页播放" hint={kbps ? `比 ${kbps}k 大的先转小再放` : '只管这台设备的浏览器'}>
+            <Seg label="网页播放的码率" value={kbps} onPick={(k) => here.quality(k)}
+              options={hereRates.map((k) => ({ value: k, label: k ? <>{k}<small>k</small></> : '原文件', off: k !== 0 && conv === 'none' }))} />
+          </Row>
+        )}
         {kbps > 0 && lib && (
           <Row title="转成" hint={!lib.ffmpeg ? 'AAC 要 ffmpeg 来转，现在都转 MP3' : h.codec === 'aac' ? 'AAC，同样码率比 MP3 好听，浏览器都能放' : 'MP3，哪里都能放'}>
             <Seg label="网页播放转码的格式" value={lib.ffmpeg ? h.codec : 'mp3'} onPick={(c) => here.codec(c)}

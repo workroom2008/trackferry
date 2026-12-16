@@ -60,6 +60,8 @@ import com.trackferry.nativeapp.design.TfSwitch
 import com.trackferry.nativeapp.design.TfVectorIcon
 import com.trackferry.nativeapp.design.rememberIosFlingBehavior
 import com.trackferry.nativeapp.network.AdminApiHelper
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -284,6 +286,11 @@ fun SpeakersAlarmsPage(onBack: () -> Unit) {
     var aiPhrase by remember { mutableStateOf("超级变化形态") }
     var speakerPatchBusy by remember { mutableStateOf(false) }
     var speakerDialogError by remember { mutableStateOf<String?>(null) }
+    val stereoPairs = remember { mutableStateListOf<StereoPairRecord>() }
+    var stereoStreamReady by remember { mutableStateOf(true) }
+    var stereoLabOpen by remember { mutableStateOf(false) }
+    var stereoEditingPair by remember { mutableStateOf<StereoPairRecord?>(null) }
+    var stereoDeletingId by remember { mutableStateOf<String?>(null) }
 
     val speakers = remember {
         demoSeed(app) { listOf(
@@ -568,18 +575,38 @@ fun SpeakersAlarmsPage(onBack: () -> Unit) {
         .put("conflict_mode", record.conflictMode)
         .put("fallback_tone", record.fallbackTone)
 
-    // 非沙盒模式自动拉取真实 NAS 音箱、监听状态、音乐闹钟与 AI 问答配置
+    fun applyStereoJson(root: JSONObject) {
+        val (parsed, ready) = parseStereoPairsJson(root)
+        stereoPairs.clear()
+        stereoPairs.addAll(parsed)
+        stereoStreamReady = ready
+    }
+
+    // 非沙盒模式并发拉取真实 NAS 音箱、监听状态、立体声组合、音乐闹钟与 AI 问答配置
     LaunchedEffect(app) {
         if (!AdminApiHelper.isLive(app)) return@LaunchedEffect
-        AdminApiHelper.requestJson(app, "GET", "/api/devices").onSuccess { applyDevicesJson(it) }
-        AdminApiHelper.requestJson(app, "GET", "/api/observer").onSuccess { applyObserverJson(it) }
-        AdminApiHelper.requestJson(app, "GET", "/api/alarms").onSuccess { applyAlarmsJson(it) }
-        AdminApiHelper.requestJson(app, "GET", "/api/ai-mode").onSuccess { root ->
-            val cfg = root.optJSONObject("config") ?: root
-            aiEnabled = cfg.optBoolean("enabled", false)
-            cfg.optString("phrase").takeIf { it.isNotBlank() }?.let { aiPhrase = it }
-            val devs = cfg.optJSONArray("devices") ?: JSONArray()
-            aiEnabledCount = devs.length()
+        coroutineScope {
+            val devicesDeferred = async { AdminApiHelper.requestJson(app, "GET", "/api/devices") }
+            val observerDeferred = async { AdminApiHelper.requestJson(app, "GET", "/api/observer") }
+            launch {
+                devicesDeferred.await().onSuccess { applyDevicesJson(it) }
+                observerDeferred.await().onSuccess { applyObserverJson(it) }
+            }
+            launch {
+                AdminApiHelper.requestJson(app, "GET", "/api/stereo").onSuccess { applyStereoJson(it) }
+            }
+            launch {
+                AdminApiHelper.requestJson(app, "GET", "/api/alarms").onSuccess { applyAlarmsJson(it) }
+            }
+            launch {
+                AdminApiHelper.requestJson(app, "GET", "/api/ai-mode").onSuccess { root ->
+                    val cfg = root.optJSONObject("config") ?: root
+                    aiEnabled = cfg.optBoolean("enabled", false)
+                    cfg.optString("phrase").takeIf { it.isNotBlank() }?.let { aiPhrase = it }
+                    val devs = cfg.optJSONArray("devices") ?: JSONArray()
+                    aiEnabledCount = devs.length()
+                }
+            }
         }
     }
 
@@ -706,7 +733,44 @@ fun SpeakersAlarmsPage(onBack: () -> Unit) {
                 keyedItems(speakers, key = { it.id }) { spk ->
                     SpeakerDeviceRow(
                         speaker = spk,
+                        stereoBadge = stereoRoleBadgeOf(spk.id, stereoPairs),
                         onClick = { editingSpeakerId = spk.id },
+                    )
+                }
+
+                item(key = "spk_stereo_pairs") {
+                    StereoPairsSectionCard(
+                        speakers = speakers,
+                        pairs = stereoPairs,
+                        deletingId = stereoDeletingId,
+                        onCreate = {
+                            stereoEditingPair = null
+                            stereoLabOpen = true
+                        },
+                        onEdit = { pair ->
+                            stereoEditingPair = pair
+                            stereoLabOpen = true
+                        },
+                        onDelete = { pair ->
+                            if (!AdminApiHelper.isLive(app)) {
+                                stereoPairs.removeAll { it.id == pair.id }
+                                syncNotice = "已解散「${pair.name}」，两台音箱恢复独立接管"
+                            } else {
+                                stereoDeletingId = pair.id
+                                scope.launch {
+                                    AdminApiHelper.requestJson(app, "DELETE", "/api/stereo/${pair.id}")
+                                        .onSuccess {
+                                            stereoPairs.removeAll { it.id == pair.id }
+                                            syncNotice = "已解散「${pair.name}」，两台音箱恢复独立接管"
+                                            AdminApiHelper.requestJson(app, "GET", "/api/stereo").onSuccess { applyStereoJson(it) }
+                                        }
+                                        .onFailure { err ->
+                                            syncNotice = err.message ?: "解散组合失败"
+                                        }
+                                    stereoDeletingId = null
+                                }
+                            }
+                        },
                     )
                 }
 
@@ -1052,6 +1116,40 @@ fun SpeakersAlarmsPage(onBack: () -> Unit) {
                 )
             }
         }
+
+        if (stereoLabOpen) {
+            StereoLabDialog(
+                app = app,
+                speakers = speakers,
+                pairs = stereoPairs,
+                initial = stereoEditingPair,
+                streamReady = stereoStreamReady,
+                onDismiss = { stereoLabOpen = false },
+                onSaved = { saved, msg ->
+                    stereoLabOpen = false
+                    syncNotice = msg
+                    if (saved != null) {
+                        val idx = stereoPairs.indexOfFirst { it.id == saved.id }
+                        if (idx >= 0) stereoPairs[idx] = saved else stereoPairs.add(saved)
+                    }
+                    if (AdminApiHelper.isLive(app)) {
+                        scope.launch {
+                            AdminApiHelper.requestJson(app, "GET", "/api/stereo").onSuccess { applyStereoJson(it) }
+                        }
+                    }
+                },
+                onDeleted = { deletedId, msg ->
+                    stereoLabOpen = false
+                    syncNotice = msg
+                    stereoPairs.removeAll { it.id == deletedId }
+                    if (AdminApiHelper.isLive(app)) {
+                        scope.launch {
+                            AdminApiHelper.requestJson(app, "GET", "/api/stereo").onSuccess { applyStereoJson(it) }
+                        }
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -1102,6 +1200,7 @@ private fun SpeakerSquareBtn(
 @Composable
 private fun SpeakerDeviceRow(
     speaker: SpeakerDeviceState,
+    stereoBadge: Pair<String, Boolean>? = null,
     onClick: () -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -1136,14 +1235,40 @@ private fun SpeakerDeviceRow(
                 modifier = Modifier.size(width = DesignTokens.Layout.sheetHandleWidthDp, height = DesignTokens.Layout.trackCoverSizeDp),
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp / 2)) {
-                Text(
-                    text = speaker.name,
-                    color = palette.inkBright,
-                    fontSize = DesignTokens.TypeSize.body,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
+                ) {
+                    Text(
+                        text = speaker.name,
+                        color = palette.inkBright,
+                        fontSize = DesignTokens.TypeSize.body,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (stereoBadge != null) {
+                        val badgeShape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp)
+                        val badgeColor = if (stereoBadge.second) palette.stone else palette.ink2
+                        Box(
+                            modifier = Modifier
+                                .clip(badgeShape)
+                                .background(badgeColor.copy(alpha = if (stereoBadge.second) 0.14f else 0.08f))
+                                .border(DesignTokens.Layout.hairlineDp, badgeColor.copy(alpha = if (stereoBadge.second) 0.35f else 0.2f), badgeShape)
+                                .padding(horizontal = DesignTokens.Layout.spaceSmDp, vertical = DesignTokens.Layout.space2xsDp),
+                        ) {
+                            Text(
+                                text = stereoBadge.first,
+                                color = badgeColor,
+                                fontSize = DesignTokens.TypeSize.tag,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
@@ -1487,8 +1612,8 @@ private fun AlarmEditorDialog(
     val sourceTab = if (sourceKind == "track" || sourceKind == "online") "single" else sourceKind
     val hourChoices = remember { (0..23).map { pad2(it) } }
     val minuteChoices = remember { (0..59).map { pad2(it) } }
-    val speakerChoices = remember(speakers) { speakers.map { "${it.name}（${it.hardware}）" } }
-    val selectedSpeakerText = remember(speakers, deviceId) {
+    val speakerChoices = speakers.map { "${it.name}（${it.hardware}）" }
+    val selectedSpeakerText = run {
         val found = speakers.firstOrNull { it.id == deviceId } ?: speakers.firstOrNull()
         found?.let { "${it.name}（${it.hardware}）" } ?: ""
     }

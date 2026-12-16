@@ -769,7 +769,7 @@ func (d *Dispatcher) pushAt(ctx context.Context, dev store.Device, rt *routing.R
 			return store.TakeoverRun{}, err
 		}
 		// The cut stream provides the initial bytes; further seeks still address the original song.
-		t.URL, t.Fetched, t.Restarted, t.Lost = next.URL, next.Fetched, next.Restarted, next.Lost
+		t.startWith(next)
 	}
 	unlock := d.lockStart(dev.DeviceID)
 	defer unlock()

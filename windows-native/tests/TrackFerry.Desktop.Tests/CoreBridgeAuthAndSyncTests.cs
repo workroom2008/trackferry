@@ -394,7 +394,7 @@ public sealed class CoreBridgeAuthAndSyncTests
                     var path = reqLine.Split(' ')[1];
                     string body = path switch
                     {
-                        "/api/client/v1/me" => """{"user":{"id":2,"username":"mama","name":"妈妈","role":"member"},"can":{"settings":false,"alarm_devices":["spk-bedroom"],"manage_lists":"some"}}""",
+                        "/api/client/v1/me" => """{"user":{"id":2,"username":"mama","name":"妈妈","role":"member"},"can":{"settings":false,"alarm_devices":["spk-bedroom"],"manage_lists":"some"},"network":{"home_url":"http://192.168.1.10:18561","away_url":"","away_removed":["https://old.example.com/"],"can_transcode":true}}""",
                         "/api/alarms" => """{"alarms":[{"id":7,"name":"卧室早安","enabled":true,"device_id":"spk-bedroom","device_name":"卧室","hour":7,"minute":30,"repeat_kind":"once","source_kind":"favorites","source_label":"我的收藏","volume":40,"can_edit":true,"created_by_name":"妈妈"},{"id":8,"name":"书房提醒","enabled":true,"device_id":"spk-study","device_name":"书房","hour":8,"minute":0,"repeat_kind":"once","source_kind":"favorites","source_label":"我的收藏","volume":35,"can_edit":false,"created_by_name":"管理员"}]}""",
                         _ => "{}"
                     };
@@ -416,6 +416,8 @@ public sealed class CoreBridgeAuthAndSyncTests
             Assert.False(me.Can.Settings);
             Assert.True(me.Can.CanManageSpeakerAlarm("spk-bedroom"));
             Assert.False(me.Can.CanManageSpeakerAlarm("spk-study"));
+            Assert.Equal("http://192.168.1.10:18561", me.NetworkHomeUrl);
+            Assert.Equal(new[] { "https://old.example.com" }, me.NetworkAwayRemoved);
 
             var alarms = await client.GetAlarmsAsync();
             Assert.Equal(2, alarms.Count);

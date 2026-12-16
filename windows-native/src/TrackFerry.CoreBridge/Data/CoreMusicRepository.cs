@@ -1463,7 +1463,13 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
         var qs = new StringBuilder($"/api/client/v1/comments?title={Uri.EscapeDataString(t ?? "")}&artist={Uri.EscapeDataString(a ?? "")}&tab={Uri.EscapeDataString(tab)}&offset={Math.Max(0, offset)}");
         if (!long.TryParse(trackId, out _))
         {
-            qs.Append("&online=").Append(Uri.EscapeDataString(trackId));
+            var onlineKey = trackId.StartsWith("online:", StringComparison.OrdinalIgnoreCase)
+                ? trackId[7..]
+                : trackId;
+            if (!string.IsNullOrWhiteSpace(onlineKey))
+            {
+                qs.Append("&online=").Append(Uri.EscapeDataString(onlineKey));
+            }
         }
 
         using var doc = await GetClientV1Async(qs.ToString(), ct).ConfigureAwait(false);

@@ -51,6 +51,7 @@ public sealed class AppServices : IDisposable
         public string? LanUrl { get; set; }
         public string? WanUrl { get; set; }
         public string? DeviceToken { get; set; }
+        public string? LanQuality { get; set; }
         public string? WanQuality { get; set; }
     }
 
@@ -300,6 +301,7 @@ public sealed class AppServices : IDisposable
     {
         LoadLocalPrefs();
         RouteManager = new NetworkRouteManager();
+        RouteManager.RouteChanged += (_, _) => SyncLiveApiClientRoute();
         SandboxRepository = new SandboxMusicRepository();
         SandboxApiClient = new SandboxTrackFerryApiClient();
         ApiClient = SandboxApiClient;
@@ -332,9 +334,88 @@ public sealed class AppServices : IDisposable
         PlaybackStore.LocalPlaybackStarted += track =>
         {
             if (IsLocalPlayer) _ = Recent.AddAsync(track, DateTimeOffset.UtcNow);
+            // 当前走在外线路且配置了在家地址时，换歌顺便探一次在家地址，回家后自动切回。
+            if (!IsSandboxMode && RouteManager.CurrentRoute == NetworkRouteKind.WanHttps &&
+                !string.IsNullOrWhiteSpace(RouteManager.CurrentConfig?.LanUrl))
+            {
+                ScheduleRouteRecheck(delayMs: 0);
+            }
         };
         PlaybackStore.SetHomeControlAllowed(false);
         ThemeManager = new ThemeManager();
+        RegisterSystemNetworkAndPowerHooks();
+    }
+
+    private CancellationTokenSource? _routeRecheckCts;
+
+    private void RegisterSystemNetworkAndPowerHooks()
+    {
+        try
+        {
+            System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += OnSystemNetworkOrPowerChanged;
+            System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += OnSystemNetworkOrPowerChanged;
+        }
+        catch { }
+        try
+        {
+            Microsoft.Win32.SystemEvents.PowerModeChanged += OnSystemPowerModeChanged;
+        }
+        catch { }
+    }
+
+    private void OnSystemNetworkOrPowerChanged(object? sender, EventArgs e)
+    {
+        ScheduleRouteRecheck(delayMs: 1000);
+    }
+
+    private void OnSystemPowerModeChanged(object? sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == Microsoft.Win32.PowerModes.Resume)
+        {
+            ScheduleRouteRecheck(delayMs: 1200);
+        }
+    }
+
+    /// <summary>网络变化、睡眠唤醒或换歌顺便探测时重新评估在家/在外线路（去抖约 1 秒，不打断当前播放）。</summary>
+    public void ScheduleRouteRecheck(int delayMs = 1000)
+    {
+        if (IsSandboxMode || RouteManager.CurrentConfig is null) return;
+        var prev = Interlocked.Exchange(ref _routeRecheckCts, new CancellationTokenSource());
+        try { prev?.Cancel(); prev?.Dispose(); } catch { }
+        var cts = _routeRecheckCts;
+        if (cts is null) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (delayMs > 0) await Task.Delay(delayMs, cts.Token).ConfigureAwait(false);
+                if (cts.Token.IsCancellationRequested || IsSandboxMode) return;
+                await RouteManager.EvaluateRouteAsync(forceWan: false, cts.Token).ConfigureAwait(false);
+                SyncLiveApiClientRoute();
+            }
+            catch { }
+        }, cts.Token);
+    }
+
+    /// <summary>
+    /// 选路成功后同步管理客户端地址并重连 SSE 实时事件流，避免控制与设置继续打向失效旧地址（原曲播放不中断）。
+    /// </summary>
+    private void SyncLiveApiClientRoute()
+    {
+        if (IsSandboxMode) return;
+        var client = LiveApiClient;
+        var nextBase = RouteManager.ActiveBaseUrl;
+        if (client is null || !ReferenceEquals(ApiClient, client) || string.IsNullOrWhiteSpace(nextBase)) return;
+        if (!client.UpdateBaseUrl(nextBase)) return;
+        try
+        {
+            client.StopLiveStream();
+            if (CurrentMe.CanUseHomeControl && client.HomeControlAllowed)
+            {
+                _ = client.StartLiveStreamAsync();
+            }
+        }
+        catch { }
     }
 
     public void AttachMainWindow(MainWindow mainWindow, IntPtr hwnd)
@@ -447,6 +528,7 @@ public sealed class AppServices : IDisposable
         };
         LiveApiClient.TokenRevoked += (sender, reason) => { if (ReferenceEquals(sender, ApiClient)) HandleTokenRevoked(reason); };
         LiveApiClient.ExperienceChanged += OnExperienceChanged;
+        LiveApiClient.NetworkChanged += OnNetworkChanged;
 
         Interlocked.Exchange(ref _handlingTokenRevoked, 0);
         CoreRepository.ConfigureServer(finalCfg);
@@ -520,6 +602,7 @@ public sealed class AppServices : IDisposable
         var resume = !client.HomeControlAllowed;
         CurrentMe = identity;
         Recent.Bind(identity);
+        if (identity.User.Id > 0) SyncServerNetworkUrls(client, AddressesOf(identity));
         if (!identity.CanUseHomeControl)
         {
             SuspendHome(client);
@@ -654,16 +737,21 @@ public sealed class AppServices : IDisposable
             {
                 return null;
             }
-            var q = Enum.TryParse<AudioQuality>(dto.WanQuality, true, out var parsedQ)
-                ? parsedQ
-                : AudioQuality.Standard192;
+            var lanQ = Enum.TryParse<AudioQuality>(dto.LanQuality, true, out var parsedLanQ)
+                ? parsedLanQ
+                : AudioQuality.Original;
+            // 已有旧配置里保存过的 WanQuality（含 192k）原样保留；未设过的新配置默认 320k。
+            var wanQ = !string.IsNullOrWhiteSpace(dto.WanQuality) && Enum.TryParse<AudioQuality>(dto.WanQuality, true, out var parsedWanQ)
+                ? parsedWanQ
+                : AudioQuality.High320;
             return new ServerEndpointConfig(
                 ServerId: dto.ServerId ?? string.Empty,
                 InstanceName: "TrackFerry",
                 LanUrl: dto.LanUrl ?? string.Empty,
                 WanUrl: dto.WanUrl ?? string.Empty,
                 DeviceToken: dto.DeviceToken,
-                WanQuality: q);
+                LanQuality: lanQ,
+                WanQuality: wanQ);
         }
         catch
         {
@@ -683,10 +771,60 @@ public sealed class AppServices : IDisposable
                 LanUrl = config.LanUrl,
                 WanUrl = config.WanUrl,
                 DeviceToken = config.DeviceToken,
+                LanQuality = config.LanQuality.ToString(),
                 WanQuality = config.WanQuality.ToString()
             }));
         }
         catch { }
+    }
+
+    private void SyncServerNetworkUrls(HttpTrackFerryApiClient client, ServerAddresses addresses)
+    {
+        if (IsSandboxMode || (LoadSavedServerConfig() ?? RouteManager.CurrentConfig) is not { } saved) return;
+        SaveServerAddresses(saved, addresses.MergeInto(saved));
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // 本机已有在家地址时，新的确实连得上才换，免得把能用的换成连不上的
+                if (addresses.Home.Length > 0 && LoadSavedServerConfig() is { } before &&
+                    !string.Equals(addresses.Home, ServerAddresses.Clean(before.LanUrl), StringComparison.OrdinalIgnoreCase) &&
+                    await RouteManager.ReachesAsync(addresses.Home, before.ServerId).ConfigureAwait(false) &&
+                    IsCurrent(client) && LoadSavedServerConfig() is { } now)
+                    SaveServerAddresses(now, now with { LanUrl = addresses.Home });
+                if (IsCurrent(client)) await client.AckNetworkSyncAsync(LoadSavedServerConfig()?.WanUrl ?? "").ConfigureAwait(false);
+            }
+            catch { }
+        });
+    }
+
+    private void SaveServerAddresses(ServerEndpointConfig saved, ServerEndpointConfig updated)
+    {
+        if (saved == updated) return;
+        SaveServerConfig(updated);
+        RouteManager.Configure(updated);
+        CoreRepository.ConfigureServer(updated);
+        // 正在用的地址已经不在了，重新选路；还在的话不打断
+        var active = ServerAddresses.Clean(RouteManager.ActiveBaseUrl);
+        if (active != ServerAddresses.Clean(updated.LanUrl) && active != ServerAddresses.Clean(updated.WanUrl))
+            ScheduleRouteRecheck(delayMs: 0);
+    }
+
+    /// <summary>管理员在这台电脑上改完地址后，按服务端的结果更新本机。</summary>
+    public async Task SyncServerAddressesAsync()
+    {
+        if (LiveApiClient is not { } client || !IsCurrent(client)) return;
+        var me = await client.GetClientMeAsync();
+        if (me.User.Id > 0 && IsCurrent(client)) SyncServerNetworkUrls(client, AddressesOf(me));
+    }
+
+    private static ServerAddresses AddressesOf(ClientMeInfo me) =>
+        new(me.NetworkHomeUrl, me.NetworkAwayUrl, me.NetworkAwayRemoved ?? Array.Empty<string>());
+
+    private void OnNetworkChanged(object? sender, ServerAddresses addresses)
+    {
+        if (sender is not HttpTrackFerryApiClient client) return;
+        MainWindow?.DispatcherQueue.TryEnqueue(() => { if (IsCurrent(client)) SyncServerNetworkUrls(client, addresses); });
     }
 
     public void ClearSavedServerConfig()

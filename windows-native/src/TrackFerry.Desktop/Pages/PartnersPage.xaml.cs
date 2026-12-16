@@ -15,6 +15,7 @@ public sealed partial class PartnersPage : Page
         string Name,
         string? AvatarUrl,
         int AmountFen,
+        int Count,
         string FirstAt,
         string Message,
         int Rank,
@@ -105,6 +106,7 @@ public sealed partial class PartnersPage : Page
                 string.IsNullOrWhiteSpace(s.Name) ? "同路人" : s.Name,
                 s.AvatarUrl,
                 s.AmountFen,
+                s.Count,
                 s.FirstAt,
                 s.Message ?? "",
                 Rank: i + 1,
@@ -454,7 +456,8 @@ public sealed partial class PartnersPage : Page
 
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 3 };
             info.Children.Add(new TextBlock { Text = m.Name, FontSize = 14.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(p.Ink) });
-            info.Children.Add(new TextBlock { Text = $"{m.TierName} · 元老 · No.{m.Boarded:000} · {m.FirstAt} 上船", FontSize = 11.5, Foreground = new SolidColorBrush(p.Ink3) });
+            var meta = $"{m.TierName} · 元老 · No.{m.Boarded:000} · {m.FirstAt} 上船" + (m.Count > 1 ? $" · 共 {m.Count} 笔" : "");
+            info.Children.Add(new TextBlock { Text = meta, FontSize = 11.5, Foreground = new SolidColorBrush(p.Ink3) });
             if (!string.IsNullOrWhiteSpace(m.Message))
             {
                 info.Children.Add(new TextBlock { Text = $"“{m.Message}”", FontSize = 12, Foreground = new SolidColorBrush(p.Ink2), TextTrimming = TextTrimming.CharacterEllipsis });

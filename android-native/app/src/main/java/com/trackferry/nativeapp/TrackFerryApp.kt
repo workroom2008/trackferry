@@ -18,6 +18,7 @@ import com.trackferry.nativeapp.design.DeviceTierDetector
 import com.trackferry.nativeapp.design.TfHaptics
 import com.trackferry.nativeapp.design.ThemePreset
 import com.trackferry.nativeapp.model.PerformanceTier
+import com.trackferry.nativeapp.model.QualityTier
 import com.trackferry.nativeapp.model.ClientMeInfo
 import com.trackferry.nativeapp.model.RouteKind
 import com.trackferry.nativeapp.model.RouteStatus
@@ -26,6 +27,7 @@ import com.trackferry.nativeapp.network.ClientApiService
 import com.trackferry.nativeapp.network.RouteSelector
 import com.trackferry.nativeapp.network.ServerDiscovery
 import com.trackferry.nativeapp.network.ServerGate
+import com.trackferry.nativeapp.network.mergeServerUrls
 import com.trackferry.nativeapp.player.AudioDspController
 import com.trackferry.nativeapp.player.PlaybackController
 import com.trackferry.nativeapp.player.PlaybackStore
@@ -168,6 +170,9 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
             if (!sameAccount()) return@withContext false
             _currentMe.value = me
             _identityError.value = me.userId == 0L
+            if (me.userId > 0) {
+                syncServerNetworkUrls(me.networkHomeUrl, me.networkAwayUrl, me.networkAwayRemoved)
+            }
             me.userId > 0
         }
     }
@@ -259,6 +264,7 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
         nativeUpdates = com.trackferry.nativeapp.network.NativeUpdates(this, CoroutineScope(appScope.coroutineContext + Dispatchers.Main.immediate))
         networkRepository.liveClient.onUpdate = nativeUpdates::receiveStatus
         networkRepository.liveClient.onExperienceChanged = ::onExperienceChanged
+        networkRepository.liveClient.onNetworkChanged = ::syncServerNetworkUrls
         switchingRepository = SwitchingRepository(
             sandbox = sandboxRepository,
             network = networkRepository,
@@ -324,6 +330,11 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
             okHttpClient = apiService.okHttpClient(),
             tokenProvider = { _serverConfig.value.deviceToken },
         )
+
+        playbackController.onConnectionLost = { checkRoute() }
+        appScope.launch {
+            playbackStore.state.map { it.currentTrack?.id }.distinctUntilChanged().collect { tryHomeOnTrackChange() }
+        }
 
         // 自动持久化歌词偏移与译文开关变更
         appScope.launch {
@@ -555,8 +566,92 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
             nativeUpdates.checkProtocol(status.minClientProtocol)
             nativeUpdates.refresh()
         }
-        // 链路没变就不动音质，否则每次回到前台都会打断正在放的歌；离线时更没有必要降档
-        if (status.kind != previousKind && status.kind != RouteKind.Offline) playbackStore.setQualityTier(quality)
+        // 链路或网络类型变化时更新下一首生效的音质，不打断正在播放的歌曲；离线时不降档
+        val nextQuality = if (!isOnWifi && status.kind == RouteKind.Lan) before.wanQuality else quality
+        if (status.kind != RouteKind.Offline && (status.kind != previousKind || playbackStore.state.value.qualityTier != nextQuality)) {
+            playbackStore.setQualityTier(nextQuality, applyImmediately = false)
+        }
+        if (status.kind == RouteKind.Lan || status.kind == RouteKind.Wan) playbackController.resumeAfterRoute()
+        else if (status.kind == RouteKind.Offline) playbackController.routeStillLost()
+    }
+
+    /** 判断当前是否同时配置了在家和在外两条线路。 */
+    fun hasBothRoutes(): Boolean = _serverConfig.value.let { it.lanUrl.isNotBlank() && it.wanUrl.isNotBlank() && it.lanUrl != it.wanUrl }
+
+    /** 判断当前是否应使用「在外」音质（走移动流量、当前连在外线路，或仅配了在外地址）。 */
+    fun isAwayQualityContext(): Boolean {
+        val cfg = _serverConfig.value
+        if (cfg.isSandboxMode) return false
+        if (cfg.lanUrl.isBlank() && cfg.wanUrl.isNotBlank()) return true
+        if (_routeStatus.value.kind == RouteKind.Wan) return true
+        return !isOnWifi()
+    }
+
+    /** 播放页手动切换音质：立刻生效并记到当前线路，换网后不会被默认档覆盖。 */
+    fun setCurrentRouteQuality(tier: QualityTier, applyImmediately: Boolean = true) {
+        val cfg = _serverConfig.value
+        val updated = if (isAwayQualityContext()) {
+            cfg.copy(wanQuality = tier)
+        } else {
+            cfg.copy(lanQuality = tier)
+        }
+        _serverConfig.value = updated
+        preferences.saveServerConfig(updated)
+        playbackStore.setQualityTier(tier, applyImmediately = applyImmediately)
+    }
+
+    /** 设置页修改「在家」音质（不打断当前播放，下一首生效）。 */
+    fun setHomeQuality(tier: QualityTier) {
+        val updated = _serverConfig.value.copy(lanQuality = tier)
+        _serverConfig.value = updated
+        preferences.saveServerConfig(updated)
+        if (!isAwayQualityContext()) {
+            playbackStore.setQualityTier(tier, applyImmediately = false)
+        }
+    }
+
+    /** 设置页修改「在外」音质（不打断当前播放，下一首生效）。 */
+    fun setAwayQuality(tier: QualityTier) {
+        val updated = _serverConfig.value.copy(wanQuality = tier)
+        _serverConfig.value = updated
+        preferences.saveServerConfig(updated)
+        if (isAwayQualityContext()) {
+            playbackStore.setQualityTier(tier, applyImmediately = false)
+        }
+    }
+
+    /** 接收服务端下发的在家/在外地址，落盘后向服务端回报本机存的在外地址。 */
+    internal fun syncServerNetworkUrls(homeUrl: String, awayUrl: String, awayRemoved: List<String>) {
+        val cfg = _serverConfig.value
+        if (cfg.isSandboxMode || cfg.deviceToken.isBlank()) return
+        saveUrls(cfg, mergeServerUrls(cfg, homeUrl, awayUrl, awayRemoved))
+        val home = homeUrl.trim().trimEnd('/')
+        appScope.launch {
+            // 本机已有在家地址时，新的确实连得上才换，免得把能用的换成连不上的
+            val cur = _serverConfig.value
+            if (home.isNotBlank() && home != cur.lanUrl.trimEnd('/') && routeSelector.reaches(home, cur.serverId)) {
+                saveUrls(cur, cur.copy(lanUrl = home))
+            }
+            val base = activeBaseUrl()
+            if (base.isNotBlank()) apiService.ackNetworkSync(base, cfg.deviceToken, _serverConfig.value.wanUrl)
+        }
+    }
+
+    @Synchronized
+    private fun saveUrls(from: ServerConfig, to: ServerConfig) {
+        if (_serverConfig.value != from || from == to) return
+        _serverConfig.value = to
+        preferences.saveServerConfig(to)
+        // 正在用的地址已经不在了，重新选路；还在的话不打断
+        val active = _routeStatus.value.activeUrl
+        if (active != to.lanUrl.trimEnd('/') && active != to.wanUrl.trimEnd('/')) checkRoute()
+    }
+
+    /** 走在外线路且连着 Wi-Fi 或网线时，换歌顺便试一下在家地址，通了才重新选路。 */
+    private fun tryHomeOnTrackChange() {
+        val cfg = _serverConfig.value
+        if (!signedIn() || _routeStatus.value.kind != RouteKind.Wan || cfg.lanUrl.isBlank() || !isOnWifi()) return
+        appScope.launch { if (routeSelector.reaches(cfg.lanUrl, cfg.serverId)) checkRoute() }
     }
 
     private companion object {

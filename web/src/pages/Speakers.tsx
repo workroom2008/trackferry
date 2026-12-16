@@ -1,9 +1,10 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
-import { api, ApiError, type Account, type Device, type ObserverStatus, type SyncInfo } from '../api';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { api, ApiError, type Account, type Device, type ObserverStatus, type StereoPair, type SyncInfo } from '../api';
 import { Notice } from '../components/Notice';
 import { useSession } from '../session';
 import { Segments } from '../components/Segments';
 import { SpeakerRow } from '../components/Speaker';
+import { StereoPairsSection, stereoRoleOf } from '../components/StereoPairs';
 import { AlarmsPanel } from '../components/Alarms';
 import { useBackdrop } from '../stage/Stage';
 import { explainSync, timeAgo } from '../copy';
@@ -28,14 +29,25 @@ export function Speakers({ account, devices, onDevices, onRescan }: {
   const [error, setError] = useState<string | null>(null);
   const [justSynced, setJustSynced] = useState(false);
   const [obs, setObs] = useState<ObserverStatus | null>(null);
+  const [stereoPairs, setStereoPairs] = useState<StereoPair[]>([]);
+  const [streamReady, setStreamReady] = useState(true);
+
+  const loadStereo = useCallback(() => {
+    if (!canSettings) return;
+    api.stereoPairs().then((r) => {
+      setStereoPairs(r.pairs ?? []);
+      setStreamReady(r.stream_ready);
+    }).catch(() => {});
+  }, [canSettings]);
 
   useEffect(() => {
     if (!canSettings) return;
     const load = () => api.observer().then(setObs).catch(() => {});
     load();
+    loadStereo();
     const t = setInterval(() => { if (!document.hidden) load(); }, 4000);
     return () => clearInterval(t);
-  }, [canSettings]);
+  }, [canSettings, loadStereo]);
 
   const sync = async () => {
     setBusy(true);
@@ -57,7 +69,7 @@ export function Speakers({ account, devices, onDevices, onRescan }: {
   const last = account.last_sync;
   const explanation = last ? explainSync(last) : null;
   const watchOf = (d: Device) => obs?.devices.find((w) => w.device_id === d.device_id);
-  const row = (d: Device) => <SpeakerRow key={d.device_id} device={d} watch={watchOf(d)} onChange={update} tests={watchOf(d)?.state !== 'unsupported'} onAI={d.in_account ? () => { setAISpeaker(d.device_id); setAIOpen(true); } : undefined} />;
+  const row = (d: Device) => <SpeakerRow key={d.device_id} device={d} watch={watchOf(d)} onChange={update} tests={watchOf(d)?.state !== 'unsupported'} stereoBadge={stereoRoleOf(d.device_id, stereoPairs)} onAI={d.in_account ? () => { setAISpeaker(d.device_id); setAIOpen(true); } : undefined} />;
 
   return (
     <section className="speakers">
@@ -140,6 +152,13 @@ export function Speakers({ account, devices, onDevices, onRescan }: {
           <button className="btn btn-primary" onClick={onRescan}>{account.linked ? '换个账号登录' : '关联小米账号'}</button>
         </div>
       )}
+      <StereoPairsSection
+        devices={devices}
+        pairs={stereoPairs}
+        streamReady={streamReady}
+        linked={account.linked}
+        onChanged={loadStereo}
+      />
       {gone.length > 0 && <><h2 className="sub">已不在账号中</h2><ul className="spk-list">{gone.map(row)}</ul></>}
       {account.linked && <p className="spk-foot muted">多久读一次音箱、没人说话时放慢、夜里睡眠时段，在<a href="#/account">设置 → 听歌识别</a>。常被小米限流时调长间隔。</p>}
         </>

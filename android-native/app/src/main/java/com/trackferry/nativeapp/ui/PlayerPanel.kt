@@ -330,7 +330,7 @@ internal fun PlayerPanel(app: TrackFerryApp, route: SheetRoute, push: (SheetRout
             SheetRoute.Sound -> {
                 QualityTier.entries.forEach { tier ->
                     ListenOption(if (tier == QualityTier.Original) tier.label else "${tier.bitrateKbps} kbps",
-                        chosen = playback.qualityTier == tier) { app.playbackStore.setQualityTier(tier) }
+                        chosen = playback.qualityTier == tier) { app.setCurrentRouteQuality(tier, applyImmediately = true) }
                 }
                 ListenOption("均衡器") { push(SheetRoute.Eq) }
             }

@@ -76,6 +76,55 @@ public sealed record SpeakerDevice(
     int WatchRecorded = 0);
 
 /// <summary>
+/// 立体声组合模型（实验性，对应 GET /api/stereo）。
+/// </summary>
+public sealed record StereoPairModel(
+    string Id,
+    string Name,
+    string LeadDeviceId,
+    string PeerDeviceId,
+    string PlayApi,
+    string PlayApiMethod,
+    bool Verified,
+    string LeadName,
+    string PeerName,
+    string LeadHardware,
+    string PeerHardware,
+    string LeadMode,
+    string PeerMode,
+    bool LeadOnline,
+    bool PeerOnline);
+
+/// <summary>
+/// 立体声组合列表返回（含取歌地址是否就绪）。
+/// </summary>
+public sealed record StereoPairsOverview(
+    IReadOnlyList<StereoPairModel> Pairs,
+    bool StreamReady);
+
+/// <summary>
+/// 保存立体声组合的草稿（对应 POST /api/stereo）。
+/// </summary>
+public sealed record StereoPairDraftModel(
+    string? Id,
+    string Name,
+    string LeadDeviceId,
+    string PeerDeviceId,
+    string PlayApi,
+    bool Verified);
+
+/// <summary>
+/// 立体声专项测试记录（对应 POST /api/stereo/test 与 GET /api/takeover/runs）。
+/// </summary>
+public sealed record StereoTestRunModel(
+    long Id,
+    string DeviceId,
+    string DeviceName,
+    string Outcome,
+    string Detail,
+    IReadOnlyList<string> Steps);
+
+/// <summary>
 /// 音乐闹钟模型（对应 GET /api/alarms）。
 /// </summary>
 public sealed record SpeakerAlarm(
@@ -447,7 +496,8 @@ public sealed record MediaServerStatus(
     bool UsesKey,
     string ServerName,
     string ServerVersion,
-    string? Error);
+    string? Error,
+    bool Enabled = false);
 
 /// <summary>
 /// 外接 Subsonic 音乐服务器（对应 GET /api/sources/subsonic）。

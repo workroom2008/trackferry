@@ -1,5 +1,8 @@
 package com.trackferry.tv
 
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -80,6 +83,7 @@ internal fun TvMineScreen(nas: NasConnection, shelf: Shelf?, busy: Boolean, gutt
                 }
             }
             SoundPanel(short)
+            QualityPanel(nas)
             ScreenPanel()
             UpdatePanel(nas, version, short)
         }
@@ -105,6 +109,42 @@ internal fun TvMineScreen(nas: NasConnection, shelf: Shelf?, busy: Boolean, gutt
                     Text("作者 madrays · MIT 许可开源", color = Muted, fontSize = 14.sp)
                     Text("github.com/madrays/trackferry", color = Teal, fontSize = 14.sp)
                     Text("把家里的曲库和在线音源送到电视、手机、音箱和投放设备上。", color = Muted, fontSize = 13.sp)
+                }
+            }
+        }
+    }
+}
+
+private val QUALITIES = listOf(0 to "原文件", 320 to "320k", 192 to "192k", 128 to "128k")
+
+/** 曲库歌曲的音质：只有一个地址时一行，在家在外都有时各一行。 */
+@Composable
+private fun QualityPanel(nas: NasConnection) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val link = nas.link
+    fun choose(web: Boolean, kbps: Int) {
+        val now = NasPlayback.connection?.takeIf { it.link.token == link.token } ?: return
+        val next = NasConnection(if (web) now.link.copy(awayKbps = kbps) else now.link.copy(homeKbps = kbps))
+        if (next.link == now.link) return
+        NasPlayback.connection = next
+        NasPlayback.relocated.value = next
+        scope.launch(Dispatchers.IO) { runCatching { TvCredentials(context).save(next.link) } }
+    }
+    StagePanel(Modifier.fillMaxWidth(), padding = 14.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                StageIcon(TvGlyph.Speaker, Modifier.size(18.dp), Teal)
+                Text("音质", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Text("从下一首开始", color = Muted, fontSize = 12.sp)
+            }
+            val routes = if (link.hasBothRoutes) listOf(false to "在家", true to "在外") else listOf(link.server.web to "")
+            routes.forEach { (web, label) ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (label.isNotEmpty()) Text(label, color = Muted, fontSize = 14.sp)
+                    QUALITIES.forEach { (kbps, name) ->
+                        PresetChip(name, kbps == if (web) link.awayKbps else link.homeKbps, Modifier.weight(1f)) { choose(web, kbps) }
+                    }
                 }
             }
         }

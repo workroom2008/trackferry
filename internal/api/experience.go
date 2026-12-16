@@ -130,9 +130,9 @@ func localRoute(pattern string) bool {
 		"PUT /api/lists/{id}/progress", "GET /api/lists/netease",
 		"GET /api/charts", "GET /api/charts/{platform}", "POST /api/charts/{platform}/{key}/save",
 		"GET /api/comments", "GET /api/online/lyrics", "POST /api/online/prepared", "GET /api/cover/find",
-		"GET /api/cover/{id}", "GET /api/tech", "GET /api/versions":
+		"GET /api/cover/{id}", "GET /api/tech", "GET /api/versions", "GET /api/network":
 		return true
-	case "GET " + clientAPI + "/me", "PUT " + clientAPI + "/me/experience", "POST " + clientAPI + "/logout",
+	case "GET " + clientAPI + "/me", "PUT " + clientAPI + "/me/experience", "POST " + clientAPI + "/network/ack", "POST " + clientAPI + "/logout",
 		"GET " + clientAPI + "/devices", "PATCH " + clientAPI + "/devices/{id}", "DELETE " + clientAPI + "/devices/{id}",
 		"POST " + clientAPI + "/pair/approve", "POST " + clientAPI + "/pair/{id}/approve", "POST " + clientAPI + "/pair/qr/create",
 		"GET " + clientAPI + "/update", "POST " + clientAPI + "/update/app", "GET " + clientAPI + "/update/app/file",
@@ -152,11 +152,12 @@ func remoteRoute(pattern string) bool {
 	switch pattern {
 	case "GET /api/live", "GET /api/logs/stream", "POST /api/devices/{id}/play", "GET /api/devices/{id}/queue",
 		"POST /api/devices/sync", "PATCH /api/devices/{id}", "POST /api/devices/{id}/takeover-test",
+		"GET /api/stereo", "POST /api/stereo", "DELETE /api/stereo/{id}", "POST /api/stereo/test",
 		"PUT /api/cast/{id}", "POST /api/alarms/calendar/refresh",
 		"POST /api/devices/{id}/queue", "GET /api/devices/{id}/handoff", "POST /api/devices/{id}/handoff",
 		"POST /api/devices/{id}/handoff/pause", "POST /api/devices/{id}/control", "GET /api/devices/{id}/control",
 		"GET /api/cast", "POST /api/cast/scan", "GET /api/observer", "GET /api/commands",
-		"GET /api/takeover/runs", "GET /api/playing", "PUT /api/playing", "GET /api/listening", "PUT /api/listening",
+		"GET /api/takeover/runs", "GET /api/playing", "PUT /api/playing", "GET /api/voice-format", "PUT /api/voice-format", "GET /api/listening", "PUT /api/listening",
 		"GET /api/alarms", "POST /api/alarms", "PUT /api/alarms/{id}", "DELETE /api/alarms/{id}",
 		"POST /api/alarms/preview", "POST /api/alarms/prepare", "POST /api/alarms/{id}/test",
 		"POST /api/alarms/{id}/stop", "POST /api/alarms/{id}/snooze",

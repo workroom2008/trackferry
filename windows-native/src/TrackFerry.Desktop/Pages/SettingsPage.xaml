@@ -407,12 +407,24 @@
                     </Expander.Header>
                     <StackPanel Spacing="14" Padding="4,4">
                         <TextBlock x:Name="FfmpegWarnText" Text="服务端未检测到 ffmpeg：本地文件夹无损转 MP3 已置灰，仅曲库服务器自带转码可用。" FontSize="12" Foreground="{ThemeResource TfStoneBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
-                        <ComboBox x:Name="ClientWanQualityCombo" Header="本机桌面端公网串流音质（局域网始终原音无损）" HorizontalAlignment="Stretch" SelectedIndex="2" SelectionChanged="OnClientWanQualityChanged">
-                            <ComboBoxItem Content="原音无损（不转码）" Tag="original" />
-                            <ComboBoxItem Content="高品 320 kbps" Tag="320" />
-                            <ComboBoxItem Content="标准 192 kbps（推荐）" Tag="192" />
-                            <ComboBoxItem Content="省流 128 kbps" Tag="128" />
-                        </ComboBox>
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <ComboBox x:Name="ClientLanQualityCombo" Header="在家" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnClientLanQualityChanged">
+                                <ComboBoxItem Content="原文件" Tag="original" />
+                                <ComboBoxItem Content="320k" Tag="320" />
+                                <ComboBoxItem Content="192k" Tag="192" />
+                                <ComboBoxItem Content="128k" Tag="128" />
+                            </ComboBox>
+                            <ComboBox x:Name="ClientWanQualityCombo" Grid.Column="1" Header="在外" HorizontalAlignment="Stretch" SelectedIndex="1" SelectionChanged="OnClientWanQualityChanged">
+                                <ComboBoxItem Content="原文件" Tag="original" />
+                                <ComboBoxItem Content="320k" Tag="320" />
+                                <ComboBoxItem Content="192k" Tag="192" />
+                                <ComboBoxItem Content="128k" Tag="128" />
+                            </ComboBox>
+                        </Grid>
                         <Grid ColumnSpacing="16">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -587,6 +599,21 @@
                             <Button Grid.Column="2" Content="恢复安装地址" Click="OnClearPublicUrlClick" CornerRadius="10" Padding="12,6" />
                         </Grid>
                         <TextBlock x:Name="PublicUrlCheckText" Text="" FontSize="12" Foreground="{ThemeResource TfStoneBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                        <Border Height="1" Background="{ThemeResource TfLineBrush}" Margin="0,4" />
+                        <TextBlock Text="在外面也想听？" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" />
+                        <TextBlock Text="填一个在外面能打开 TrackFerry 的网址（例如 https://music.example.com），在家听原文件，在外自动切换并省流量。" FontSize="12" Foreground="{ThemeResource TfInk3Brush}" TextWrapping="Wrap" />
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="AwayBaseUrlBox" PlaceholderText="https://music.example.com" />
+                            <Button Style="{StaticResource TfPrimaryButtonStyle}" Grid.Column="1" Content="检测并保存" Click="OnSaveAwayUrlClick" />
+                            <Button x:Name="DeleteAwayUrlBtn" Grid.Column="2" Content="删除在外地址" Click="OnDeleteAwayUrlClick" CornerRadius="10" Padding="12,6" Visibility="Collapsed" />
+                        </Grid>
+                        <TextBlock x:Name="AwayUrlCheckText" Text="" FontSize="12" Foreground="{ThemeResource TfStoneBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                        <TextBlock x:Name="AwayStateText" Text="" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" TextWrapping="Wrap" Visibility="Collapsed" />
                         <TextBlock Text="127.0.0.1 和 localhost 指的是音箱自己，要填这台 NAS 在局域网里的地址。" FontSize="12" Foreground="{ThemeResource TfInk3Brush}" TextWrapping="Wrap" />
                     </StackPanel>
                 </Expander>

@@ -14,21 +14,30 @@ import (
 )
 
 type fakeSource struct {
-	mu     sync.Mutex
-	recs   []xiaomi.Record
-	err    error
-	calls  int
-	status xiaomi.AccountStatus
-	hiccup int // reads answered with Xiaomi's code 999 before err/recs
+	mu       sync.Mutex
+	recs     []xiaomi.Record
+	err      error
+	errByDev map[string]error
+	calls    int
+	callsDev map[string]int
+	status   xiaomi.AccountStatus
+	hiccup   int // reads answered with Xiaomi's code 999 before err/recs
 }
 
-func (f *fakeSource) Conversations(context.Context, string, string, int) ([]xiaomi.Record, error) {
+func (f *fakeSource) Conversations(_ context.Context, id, _ string, _ int) ([]xiaomi.Record, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
+	if f.callsDev == nil {
+		f.callsDev = map[string]int{}
+	}
+	f.callsDev[id]++
 	if f.hiccup > 0 {
 		f.hiccup--
 		return nil, &xiaomi.Error{Kind: xiaomi.KindUpstream, Detail: "conversation: code 999 ", Code: 999}
+	}
+	if err := f.errByDev[id]; err != nil {
+		return nil, err
 	}
 	if f.err != nil {
 		return nil, f.err
@@ -309,5 +318,55 @@ func TestCode999IsReadAgainAtOnce(t *testing.T) {
 	tick(o, clock, time.Second)
 	if s := o.Status().Devices[0]; s.State != StateError || s.Error == "" {
 		t.Fatalf("a third in a row says nothing: %+v", s)
+	}
+}
+
+// M01 走 ubus 轮询，离线或设备拒收只影响它自己，不能触发全账号冷却连累其他在线音箱。
+func TestM01OfflineDoesNotPauseOtherSpeakers(t *testing.T) {
+	o, src, st, clock := setup(t)
+	ctx := context.Background()
+	if _, err := st.SyncDevices(ctx, []store.DiscoveredDevice{
+		{DeviceID: "d1", Name: "LX06", Alias: "书房", Hardware: "LX06"},
+		{DeviceID: "m01", Name: "HD", Alias: "客厅HD", Hardware: "M01"},
+	}, *clock); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetDeviceMode(ctx, "m01", store.ModeObserve); err != nil {
+		t.Fatal(err)
+	}
+	src.mu.Lock()
+	src.errByDev = map[string]error{
+		"m01": &xiaomi.Error{Kind: xiaomi.KindUpstream, Detail: "nlp_result_get: code 100 offline", Code: 100, PerDevice: true},
+	}
+	src.mu.Unlock()
+
+	tick(o, clock, 0)
+	tick(o, clock, 3*time.Second)
+	tick(o, clock, 5*time.Second)
+
+	if o.refused != 0 || !o.cool.IsZero() {
+		t.Fatalf("M01 per-device offline error paused whole account: refused=%d cool=%v", o.refused, o.cool)
+	}
+	var m01State, d1State DeviceStatus
+	for _, d := range o.Status().Devices {
+		if d.DeviceID == "m01" {
+			m01State = d
+		}
+		if d.DeviceID == "d1" {
+			d1State = d
+		}
+	}
+	if m01State.State != StateError || m01State.Error == "" {
+		t.Fatalf("M01 state = %+v, want error with offline explanation", m01State)
+	}
+	if d1State.State != StateListening {
+		t.Fatalf("online sibling d1 affected: %+v", d1State)
+	}
+	src.mu.Lock()
+	d1Calls := src.callsDev["d1"]
+	m01Calls := src.callsDev["m01"]
+	src.mu.Unlock()
+	if d1Calls < 3 || m01Calls < 2 {
+		t.Fatalf("calls d1=%d m01=%d", d1Calls, m01Calls)
 	}
 }
