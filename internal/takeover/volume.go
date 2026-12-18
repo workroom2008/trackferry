@@ -3,6 +3,7 @@ package takeover
 import (
 	"context"
 	"time"
+	"trackferry/internal/xiaomi"
 
 	"trackferry/internal/logx"
 )
@@ -174,4 +175,9 @@ func (e *Engine) stale(d *device, mark int, dev string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return d.touched != mark
+}
+
+// SpeakerStatus reads what a speaker is doing, through the same speaker the engine drives.
+func (e *Engine) SpeakerStatus(ctx context.Context, dev string) (xiaomi.PlayStatus, error) {
+	return e.sp.PlayStatus(ctx, dev)
 }

@@ -204,6 +204,28 @@ internal object AdminApiHelper {
         }
     }
 
+    /** 把一段录音传给服务器；[path] 带好查询参数。 */
+    suspend fun sendVoice(app: TrackFerryApp?, path: String, wav: ByteArray): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val cfg = app?.serverConfig?.value
+        val base = activeBaseUrl(app)
+        if (cfg == null || cfg.isSandboxMode || base.isBlank()) return@withContext Result.failure(IllegalStateException("no_server"))
+        runCatching {
+            val request = Request.Builder().url("$base$path")
+                .header("X-Requested-With", "trackferry")
+                .header("Authorization", "Bearer ${cfg.deviceToken}")
+                .post(wav.toRequestBody("audio/wav".toMediaType()))
+                .build()
+            client(app).newCall(request).execute().use { resp ->
+                val text = resp.body?.string().orEmpty().trim()
+                if (!resp.isSuccessful) {
+                    val msg = runCatching { JSONObject(text).let { o -> o.optString("message").ifBlank { o.optString("error") } } }.getOrDefault("")
+                    error(msg.ifBlank { "请求失败（HTTP ${resp.code}）" })
+                }
+                JSONObject(text)
+            }
+        }
+    }
+
     suspend fun requestBytes(
         app: TrackFerryApp?,
         method: String,

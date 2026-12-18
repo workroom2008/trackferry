@@ -96,8 +96,8 @@ export function LegacyNativeAppNotice({ onOpenProxy }: { onOpenProxy: () => void
   if (!supported) return null;
   return (
     <section className="notice">
-      <strong>有原生版 App 了 <span className="beta-tag">Beta</span></strong>
-      <p>还在公测，可能有不稳定的地方。覆盖安装后会保留服务端地址，请重新登录一次。如果此处无法保存 APK，请在手机浏览器打开同一服务端，在设置里下载。</p>
+      <strong>有原生版 App 了</strong>
+      <p>覆盖安装后会保留服务端地址，请重新登录一次。如果此处无法保存 APK，请在手机浏览器打开同一服务端，在设置里下载。</p>
       <NativeAppButton platform="android" onOpenProxy={onOpenProxy}>下载安卓原生版</NativeAppButton>
     </section>
   );
@@ -152,12 +152,12 @@ export function AppsDownload({ className = '' }: { className?: string }) {
       <ul>
         {supportedAndroid && <li>
 <span className="app-glyph"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5" /><path d="M10.5 18.5h3" /></svg></span>
-          <div className="app-name"><b>安卓手机 <span className="beta-tag">Beta</span></b><small>Android 8.0 起 · 覆盖安装</small></div>
+          <div className="app-name"><b>安卓手机</b><small>Android 8.0 起 · 覆盖安装</small></div>
           <div className="app-get"><NativeAppButton platform="android" className="app-get-btn">{arrow}APK</NativeAppButton></div>
         </li>}
         <li>
 <span className="app-glyph"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="4" y="4.5" width="16" height="11.5" rx="1.6" /><path d="M2 19.5h20" /></svg></span>
-          <div className="app-name"><b>Windows <span className="beta-tag">Beta</span></b><small>Windows 10 / 11 · x64</small></div>
+          <div className="app-name"><b>Windows</b><small>Windows 10 / 11 · x64</small></div>
           <div className="app-get"><NativeAppButton platform="windows" className="app-get-btn">{arrow}安装包</NativeAppButton></div>
         </li>
         {items.map((it) => (
@@ -172,7 +172,7 @@ export function AppsDownload({ className = '' }: { className?: string }) {
           </li>
         ))}
       </ul>
-      <p className="apps-dl-foot">安卓和 Windows 原生端还是 Beta，可能不稳定，建议先备份服务端数据目录。Windows 首次安装若提示「已保护你的电脑」，核对来源后点「更多信息」→「仍要运行」。电视盒子拿不准就装 32 位。</p>
+      <p className="apps-dl-foot">升级服务端前建议先备份数据目录。Windows 首次安装若提示「已保护你的电脑」，核对来源后点「更多信息」→「仍要运行」。电视盒子拿不准就装 32 位。</p>
       </div>}
     </section>
   );

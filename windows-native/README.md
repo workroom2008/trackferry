@@ -1,6 +1,6 @@
-# TrackFerry Windows 原生端（Beta）
+# TrackFerry Windows 原生端
 
-> **Beta**：第一次发布，可能遇到闪退、播放中断或显示不对。碰到问题请在设置页导出诊断包，到 Issues 反馈。
+> 碰到问题请在设置页导出诊断包，到 Issues 反馈。
 
 Windows 10（2004）及以上的桌面客户端，按当前用户安装，不需要管理员权限。发版提供 x64 安装包 `trackferry-windows-<版本>-x64-setup.exe`。首次安装若看到「已保护你的电脑」，核对文件来源后点「更多信息」→「仍要运行」。
 

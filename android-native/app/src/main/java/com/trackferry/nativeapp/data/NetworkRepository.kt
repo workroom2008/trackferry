@@ -940,7 +940,7 @@ class NetworkRepository(
             val (baseUrl, token) = conn
             val qualityKey = activeQualityKey()
             val streamRef = if (track.id.toLongOrNull() != null) track.id else "online:${track.id.removePrefix("online:")}"
-            val url = apiService.downloadUrl(baseUrl, streamRef, qualityKey)
+            val url = apiService.downloadUrl(baseUrl, streamRef, qualityKey, track.title, track.artist)
             val cfg = serverConfigProvider()
             scope.launch {
                 val res = cacheMgr.downloadTrack(
@@ -1148,7 +1148,7 @@ class NetworkRepository(
                 t.copy(streamUrl = null)
             } else {
                 val streamRef = streamRefForTrackId(t.id)
-                val stream = apiService.streamUrl(baseUrl, streamRef, qualityKey)
+                val stream = apiService.streamUrl(baseUrl, streamRef, qualityKey, t.title, t.artist)
                 t.copy(streamUrl = stream)
             }
         }
@@ -1469,7 +1469,7 @@ class NetworkRepository(
                 "online:${track.sourceKey}:${track.id}"
             else -> return null
         }
-        return apiService.streamUrl(baseUrl, ref, qualityKey.ifBlank { "original" })
+        return apiService.streamUrl(baseUrl, ref, qualityKey.ifBlank { "original" }, track.title, track.artist)
     }
 
     suspend fun ensurePlayableTrack(track: Track, qualityKey: String = "original"): Track {
@@ -1842,6 +1842,7 @@ class NetworkRepository(
                                 .put("read_only", pl.readOnly)
                                 .put("can_manage", pl.canManage)
                                 .put("managers_label", pl.managersLabel)
+                                .put("deletable", pl.deletable)
                                 .put("from_source", pl.fromLabel)
                                 .put("last_played_index", pl.lastPlayedIndex)
                                 .put("last_played_position_ms", pl.lastPlayedPositionMs)
@@ -2024,6 +2025,7 @@ class NetworkRepository(
                         fromLabel = obj.optString("from_source", ""),
                         canManage = obj.optBoolean("can_manage", true),
                         managersLabel = obj.optString("managers_label", ""),
+                        deletable = obj.optBoolean("deletable", false),
                     )
                 )
             }

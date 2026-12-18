@@ -912,7 +912,8 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
                     SourceKind: isLocal ? "local" : guid.IndexOf('~') is var separator && separator > 0 ? guid[..separator] : from,
                     IsReadOnly: readOnly,
                     CanManage: canManage,
-                    ManagersLabel: mgrNames.Count > 0 ? string.Join("、", mgrNames) : ""));
+                    ManagersLabel: mgrNames.Count > 0 ? string.Join("、", mgrNames) : "",
+                    Deletable: GetBool(el, "deletable")));
             }
             _cachedPlaylists = list;
             return list;
@@ -1030,6 +1031,14 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
         }
         ForgetPlaylists();
         return created;
+    }
+
+    public async Task<ApiActionResult> DeletePlaylistAsync(string playlistId, CancellationToken ct = default)
+    {
+        if (IsSandboxMode || _apiClient is null) return new ApiActionResult(false, "没有连上服务端，删不了歌单。");
+        var result = await _apiClient.DeleteListAsync(playlistId, ct).ConfigureAwait(false);
+        if (result.Ok) ForgetPlaylists();
+        return result;
     }
 
     public async Task AddTrackToPlaylistAsync(string playlistId, string trackId, CancellationToken ct = default)

@@ -78,6 +78,13 @@ func (f Feiniu) CreatePlaylist(ctx context.Context, name string, cover []byte) (
 	return "", ErrPlaylistCreate
 }
 
+func (f Feiniu) DeletePlaylist(ctx context.Context, id string) error {
+	if d, ok := f.FeiniuAPI.(PlaylistDeleter); ok {
+		return d.DeletePlaylist(ctx, id)
+	}
+	return ErrPlaylistDelete
+}
+
 // TriggerScan 通知飞牛音乐立即执行媒体目录增量扫描。
 func (f Feiniu) TriggerScan(ctx context.Context) error {
 	if sc, ok := f.FeiniuAPI.(Scanner); ok {

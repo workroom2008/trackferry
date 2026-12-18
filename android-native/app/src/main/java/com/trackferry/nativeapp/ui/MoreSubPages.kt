@@ -3746,7 +3746,7 @@ private fun FlowTimelineScrub(
 // 5. 设置子页 (SettingsSubPage —— 1:1 复刻 Account.tsx 及全部 19 个 PWA 设置组件)
 // ═════════════════════════════════════════════════════════════════════════════
 
-private enum class SettingLight { Ok, Warn, Bad, Off }
+internal enum class SettingLight { Ok, Warn, Bad, Off }
 
 private data class OnlineSourceItem(
     val key: String,
@@ -3867,20 +3867,17 @@ private fun AboutDetails(serverVersion: String, funding: FundingViewData, openPa
     }
     AnimatedVisibility(visible = open) {
         Column(Modifier.fillMaxWidth().padding(top = layout.trackCoverRadiusDp), verticalArrangement = Arrangement.spacedBy(layout.trackCoverRadiusDp)) {
-            data class Download(val title: String, val note: String, val files: List<Pair<String, String>>, val beta: Boolean = false)
+            data class Download(val title: String, val note: String, val files: List<Pair<String, String>>)
             listOf(
-                Download("安卓手机", "原生版，锁屏后台照样播；公测中，可能有不稳定的地方", listOf("APK" to "trackferry-android-$version.apk"), true),
-                Download("Windows", "原生桌面端，公测中；首次安装若被拦，点「更多信息」→「仍要运行」", listOf("安装包" to "trackferry-windows-$version-x64-setup.exe"), true),
+                Download("安卓手机", "原生版，锁屏后台照样播", listOf("APK" to "trackferry-android-$version.apk")),
+                Download("Windows", "原生桌面端；首次安装若被拦，点「更多信息」→「仍要运行」", listOf("安装包" to "trackferry-windows-$version-x64-setup.exe")),
                 Download("电视盒子", "大屏看曲库", listOf("64 位" to "trackferry-tv-$version-android-arm64-v8a.apk", "32 位" to "trackferry-tv-$version-android-armeabi-v7a.apk")),
                 Download("飞牛 NAS", "应用中心直接装", listOf("x86" to "trackferry-$version-fnos-x86.fpk", "ARM" to "trackferry-$version-fnos-arm.fpk")),
-            ).forEach { (title, note, files, beta) ->
+            ).forEach { (title, note, files) ->
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(layout.dockBottomMarginDp)).background(palette.elevated.copy(alpha = 0.5f))
                     .padding(horizontal = layout.dockBottomMarginDp, vertical = layout.playerCoverRadiusDp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(layout.spaceSmDp)) {
-                            Text(title, color = palette.inkBright, fontSize = sizes.body, fontWeight = FontWeight.Medium)
-                            if (beta) BetaTag()
-                        }
+                        Text(title, color = palette.inkBright, fontSize = sizes.body, fontWeight = FontWeight.Medium)
                         Text(note, color = palette.ink3, fontSize = sizes.micro, lineHeight = sizes.microLineHeight)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(layout.sheetHandleHeightDp)) {
@@ -3893,7 +3890,7 @@ private fun AboutDetails(serverVersion: String, funding: FundingViewData, openPa
                     }
                 }
             }
-            Text("安卓和 Windows 原生端还在公测（Beta），不保证稳定，升级前建议先备份服务端数据目录。电视盒子拿不准就装 32 位，老盒子也能跑；文件都在 GitHub Releases。",
+            Text("升级服务端前建议先备份数据目录。电视盒子拿不准就装 32 位，老盒子也能跑；文件都在 GitHub Releases。",
                 color = palette.ink3, fontSize = sizes.micro, lineHeight = sizes.captionLineHeight)
         }
     }
@@ -8739,7 +8736,7 @@ fun SettingsSubPage(
             }
             SettingSwitchedCard(
                 title = "Home Assistant",
-                says = "把音箱正在放的歌、歌词、封面和点歌口令实时给它，也能控制音箱",
+                says = "把音箱正在放的歌、歌词和封面实时给它，也能从它那里点歌、播报和控制音箱",
                 icon = {
                     SvgPathIcon(
                         pathData = "M4 11.5 12 4.5l8 7M6 10v9.5h12V10M12 19.5v-5M9 12.5l3 2 3-2",
@@ -8836,6 +8833,9 @@ fun SettingsSubPage(
                 }
             }
         }
+
+        // 推送音频（PushAudio.tsx）
+        item { PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push"] = it }) }
 
         // 事件推送（Hooks.tsx:89-123）
         item {
@@ -10306,7 +10306,7 @@ private fun SettingAccordionCard(
 
 /** 开关卡片（对齐 Setting.tsx 的 toggle 属性：右侧直接放 Switch，开启后点击头部可展开正文） */
 @Composable
-private fun SettingSwitchedCard(
+internal fun SettingSwitchedCard(
     title: String,
     says: String,
     icon: @Composable () -> Unit,
@@ -11038,7 +11038,7 @@ private fun SettingRadioCardOption(
 }
 
 @Composable
-private fun SettingConfirmBox(
+internal fun SettingConfirmBox(
     text: String,
     confirmLabel: String,
     destructive: Boolean = true,

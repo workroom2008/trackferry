@@ -38,7 +38,7 @@ export function HomeAssistant({ onLight }: { onLight: (l: Light) => void }) {
     try { await navigator.clipboard.writeText(token!); setCopied(true); } catch { setError('浏览器不让复制，请手动选中令牌复制'); }
   };
   return (
-    <Setting id="home" icon={<HouseIcon />} title="Home Assistant" says="把音箱正在放的歌、歌词、封面和点歌口令实时给它，也能控制音箱" light={light}
+    <Setting id="home" icon={<HouseIcon />} title="Home Assistant" says="把音箱正在放的歌、歌词和封面实时给它，也能从它那里点歌、播报和控制音箱" light={light}
       state={!st ? undefined : !st.enabled ? '已关闭' : !st.has_token ? '还没有令牌' : st.connected ? `已连接 ${st.connected} 个` : '等待连接'}
       actions={<label className="switch"><input type="checkbox" role="switch" checked={!!st?.enabled} disabled={!st || busy} onChange={(e) => toggle(e.target.checked)} aria-label="启用 Home Assistant 接口" /><span /></label>}>
       {st?.enabled && <>

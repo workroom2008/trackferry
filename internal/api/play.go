@@ -29,11 +29,16 @@ func (s *Server) target(w http.ResponseWriter, r *http.Request) (store.Device, b
 	if !s.requireHomeControl(w, r) {
 		return store.Device{}, false
 	}
+	return s.speaker(w, r, r.PathValue("id"))
+}
+
+// speaker is a speaker that can be played on now.
+func (s *Server) speaker(w http.ResponseWriter, r *http.Request, id string) (store.Device, bool) {
 	if !s.Xiaomi.Status().Linked {
 		writeError(w, http.StatusConflict, "not_linked", "还没有关联小米账号")
 		return store.Device{}, false
 	}
-	d, err := s.Store.Device(r.Context(), r.PathValue("id"))
+	d, err := s.Store.Device(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "no_device", "没有这台音箱")
 		return d, false
@@ -53,39 +58,44 @@ func (s *Server) target(w http.ResponseWriter, r *http.Request) (store.Device, b
 	return d, true
 }
 
+// playRequest is what is to be played on a speaker.
+type playRequest struct {
+	Source   string  `json:"source"` // favorites | playlist | artist | album | picks | track | online
+	ID       string  `json:"id"`     // the playlist, album or online song
+	Name     string  `json:"name"`   // the artist
+	Track    int64   `json:"track_id"`
+	Ref      string  `json:"ref"` // the song of a list to begin with, when it is not in the library
+	Position int64   `json:"position_ms"`
+	Only     string  `json:"only"`      // "library": only the library's songs of the list
+	Order    string  `json:"order"`     // "title": an album's songs by their titles
+	Tracks   []int64 `json:"track_ids"` // the discovery draw already on screen
+	Title    string  `json:"title"`
+	Artist   string  `json:"artist"`
+	Songs    []struct {
+		Key     string `json:"key"`
+		TrackID int64  `json:"track_id"`
+		Title   string `json:"title"`
+		Artist  string `json:"artist"`
+	} `json:"songs"` // online songs in order, from the search typed as an artist or an album
+	List  string `json:"list"`  // what they are called on the speaker
+	Start int    `json:"start"` // the one of them to begin with
+	Next  bool   `json:"next"`  // after the song that is on
+	Last  bool   `json:"last"`  // add a library song at the end of the queue
+}
+
 // play sends a list, or an online song, to a speaker.
 func (s *Server) play(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Source   string  `json:"source"` // favorites | playlist | artist | album | picks | track | online
-		ID       string  `json:"id"`     // the playlist, album or online song
-		Name     string  `json:"name"`   // the artist
-		Track    int64   `json:"track_id"`
-		Ref      string  `json:"ref"` // the song of a list to begin with, when it is not in the library
-		Position int64   `json:"position_ms"`
-		Only     string  `json:"only"`      // "library": only the library's songs of the list
-		Order    string  `json:"order"`     // "title": an album's songs by their titles
-		Tracks   []int64 `json:"track_ids"` // the discovery draw already on screen
-		Title    string  `json:"title"`
-		Artist   string  `json:"artist"`
-		Songs    []struct {
-			Key     string `json:"key"`
-			TrackID int64  `json:"track_id"`
-			Title   string `json:"title"`
-			Artist  string `json:"artist"`
-		} `json:"songs"` // online songs in order, from the search typed as an artist or an album
-		List  string `json:"list"`  // what they are called on the speaker
-		Start int    `json:"start"` // the one of them to begin with
-		Next  bool   `json:"next"`  // after the song that is on
-		Last  bool   `json:"last"`  // add a library song at the end of the queue
-	}
+	var req playRequest
 	// A row of up to maxSongs songs with their names: more than the 16 KiB of other requests.
 	if !readJSONLimit(w, r, &req, 256<<10) {
 		return
 	}
-	d, ok := s.target(w, r)
-	if !ok {
-		return
+	if d, ok := s.target(w, r); ok {
+		s.playOn(w, r, d, req)
 	}
+}
+
+func (s *Server) playOn(w http.ResponseWriter, r *http.Request, d store.Device, req playRequest) {
 	if req.Last && (req.Next || req.Source != "track") {
 		writeError(w, http.StatusBadRequest, "bad_source", "只有曲库歌曲可以放到队尾")
 		return

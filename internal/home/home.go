@@ -47,6 +47,13 @@ type Request struct {
 	At   time.Time `json:"at"`
 }
 
+// Queue is the list a speaker plays from.
+type Queue struct {
+	Name  string `json:"name"` // empty: a single song
+	At    int    `json:"at"`   // from 1
+	Total int    `json:"total"`
+}
+
 // Speaker is one speaker. A null field is not known, or does not apply.
 type Speaker struct {
 	ID       string   `json:"speaker_id"`
@@ -77,6 +84,8 @@ type Speaker struct {
 	CoverVersion *string  `json:"cover_version"`
 	CoverColors  []string `json:"cover_colors"` // "#rrggbb", the most telling first
 	Lyrics       *string  `json:"lyrics"`       // path below the service address
+	PlayMode     *string  `json:"play_mode"`    // loop | shuffle | one | order: how the speaker goes through a list
+	Queue        *Queue   `json:"queue"`        // null: nothing of ours plays, so there is nothing to skip to
 	Request      *Request `json:"last_request"`
 	UpdatedAt    string   `json:"updated_at"`
 	Stale        bool     `json:"stale"` // the speaker has not answered for a while
@@ -98,6 +107,12 @@ type Source struct {
 	Pending func(context.Context) (map[string]int, error)
 	Status  func(ctx context.Context, id string) (xiaomi.PlayStatus, error)
 	Colors  func(ctx context.Context, cover string) []string // optional
+	// Queue tells how a speaker goes through lists, and the one it is in; optional. Without it
+	// nothing can be picked and played from afar.
+	Queue func(ctx context.Context, id string) (mode string, q *Queue)
+	// Ready tells why speakers cannot be sent audio from here now (no address they can reach),
+	// or nil; optional: without it they are offered as long as Queue is.
+	Ready func() error
 }
 
 // Cadence of asking speakers that do not play ours. Tests shorten it.
@@ -392,6 +407,21 @@ func (t *Tracker) build(ctx context.Context, d store.Device, f live.Flow, on boo
 	s.Controls = []string{"play", "pause", "stop", "volume"}
 	if xiaomi.CanWake(d.Hardware, d.MiotDID) {
 		s.Controls = append(s.Controls, "wake")
+	}
+	if t.src.Queue != nil {
+		mode, q := t.src.Queue(ctx, d.DeviceID)
+		s.Controls = append(s.Controls, "mode")
+		if t.src.Ready == nil || t.src.Ready() == nil { // else they would only answer 409
+			s.Controls = append(s.Controls, "media", "announce", "say")
+		}
+		s.PlayMode = ptr(mode)
+		if on && q != nil {
+			s.Queue = q
+			s.Controls = append(s.Controls, "next", "previous")
+		}
+		if on && f.Player != nil && f.Player.Seek {
+			s.Controls = append(s.Controls, "seek")
+		}
 	}
 	t.mu.Lock()
 	if r, ok := t.said[d.DeviceID]; ok {

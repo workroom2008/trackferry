@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -125,7 +126,7 @@ func localRoute(pattern string) bool {
 		"PUT /api/library/tracks/{id}/lyrics", "GET /api/library/tracks/{id}/favorite", "PUT /api/library/tracks/{id}/favorite",
 		"GET /api/library/online/favorite", "PUT /api/library/online/favorite", "GET /api/lists", "POST /api/lists",
 		"GET /api/lists/covers", "GET /api/lists/{id}/cover", "PUT /api/lists/{id}/cover", "DELETE /api/lists/{id}/cover",
-		"GET /api/lists/{id}", "PATCH /api/lists/{id}", "DELETE /api/lists/{id}", "POST /api/lists/{id}/items",
+		"GET /api/lists/{id}", "PATCH /api/lists/{id}", "DELETE /api/lists/{id}", "POST /api/lists/{id}/items", "POST /api/lists/playlist-writes",
 		"DELETE /api/lists/{id}/items", "PUT /api/lists/{id}/random-exclusion", "PUT /api/lists/{id}/listening",
 		"PUT /api/lists/{id}/progress", "GET /api/lists/netease",
 		"GET /api/charts", "GET /api/charts/{platform}", "POST /api/charts/{platform}/{key}/save",
@@ -161,6 +162,9 @@ func remoteRoute(pattern string) bool {
 		"GET /api/alarms", "POST /api/alarms", "PUT /api/alarms/{id}", "DELETE /api/alarms/{id}",
 		"POST /api/alarms/preview", "POST /api/alarms/prepare", "POST /api/alarms/{id}/test",
 		"POST /api/alarms/{id}/stop", "POST /api/alarms/{id}/snooze",
+		"GET /api/announce", "POST /api/announce", "GET /api/announce/{id}", "DELETE /api/announce/{id}",
+		"GET " + clientAPI + "/announce", "POST " + clientAPI + "/announce", "GET " + clientAPI + "/announce/{id}", "DELETE " + clientAPI + "/announce/{id}",
+		"GET /api/push/settings", "PUT /api/push/settings", "POST /api/push/settings/token",
 		"GET /api/home", "POST /api/ha/speakers/{id}/control",
 		"GET /api/tv/outputs", "GET /api/tv/outputs/{id}/snapshot", "POST /api/tv/outputs/{id}/commands",
 		"GET /api/tv/outputs/{id}/commands/{command}", "DELETE /api/tv/outputs/{id}/commands/{command}",
@@ -252,7 +256,7 @@ func (s *Server) guardExperience(next http.Handler) http.Handler {
 func (s *Server) requireHomeControl(w http.ResponseWriter, r *http.Request) bool {
 	principal, ok := principalFromContext(r.Context())
 	if !ok {
-		return r.Pattern == "POST /api/ha/speakers/{id}/control"
+		return strings.HasPrefix(r.Pattern, "POST /api/ha/") // behind haAuth
 	}
 	if principal.Kind == PrincipalSystem || principal.Kind == PrincipalFamily {
 		return true

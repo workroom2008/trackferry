@@ -99,6 +99,17 @@ func nas(t *testing.T, valid *bool) *httptest.Server {
 		in = in[:1]
 		reply(w, 0, nil)
 	})
+	authed("/playlist/delete", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			GUID string `json:"guid"`
+		}
+		json.NewDecoder(r.Body).Decode(&b)
+		if r.Method != http.MethodPost || b.GUID != "p1" {
+			reply(w, 100001, nil)
+			return
+		}
+		reply(w, 0, nil)
+	})
 	s := httptest.NewTLSServer(mux)
 	t.Cleanup(s.Close)
 	return s
@@ -146,6 +157,12 @@ func TestLinkUseAndExpiry(t *testing.T) {
 	}
 	if s, err := m.PlaylistSongs(ctx, "p1"); err != nil || len(s) != 1 || s[0].GUID != "g0" {
 		t.Errorf("playlist: %v %v", s, err)
+	}
+	if err := m.DeletePlaylist(ctx, "p1"); err != nil {
+		t.Errorf("delete playlist: %v", err)
+	}
+	if err := m.DeletePlaylist(ctx, "p9"); err == nil {
+		t.Error("deleting a playlist 飞牛 refuses should fail")
 	}
 	if l, err := m.Lyrics(ctx, "g0"); err != nil || l != "[00:01.00]y" {
 		t.Errorf("lyrics %q %v", l, err)

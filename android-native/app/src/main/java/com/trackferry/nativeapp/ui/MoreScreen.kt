@@ -366,7 +366,9 @@ internal fun MoreHomeContent(
             }
         }
 
-        // 列表下方一行小字入口：诊断日志（列表本身与网页保持一致）
+        // 紧跟列表：传声（对齐 More.tsx 的 AnnounceButton）
+        if (onListen == null) item { AnnounceButton() }
+        // 最下面一行小字入口：诊断日志（网页没有，放在传声之后，不把光球挤到迷你播放器底下）
         if (onListen == null) item {
             Box(
                 modifier = Modifier.fillMaxWidth(),

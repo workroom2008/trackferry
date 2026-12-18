@@ -140,10 +140,10 @@ changelog=1.15.0：……            # 应用中心显示，一两句用户看�
 
 | 文件 | 何时出现 | 收集什么 |
 |---|---|---|
-| `wizard/install` | 安装时 | `wizard_cache_dir`（可留空） |
+| `wizard/install` | 安装时 | `wizard_cache_dir`（可留空）、`wizard_ipv6`（默认 false） |
 | `wizard/upgrade` | 升级时 | 无，只说明数据会保留 |
 | `wizard/uninstall` | 卸载时 | `wizard_delete_data`（保留 / 删除） |
-| `wizard/config` | 应用设置 | `wizard_cache_dir`（可留空） |
+| `wizard/config` | 应用设置 | `wizard_cache_dir`（可留空）、`wizard_ipv6`（默认 false） |
 
 字段值会变成同名环境变量交给 `cmd/` 下的脚本，所以字段名改动等于改接口。
 缓存目录另外记在 `var/cache_dir`：应用中心平时起停应用时不保证带着向导的值，
@@ -203,6 +203,11 @@ TVPORT=$((PORT + 1))          # 18562
 
 桌面图标、音箱取歌地址、电视连接端口都按它算。被占就启动失败，
 并说清多半是旧的 Docker 版 TrackFerry。
+
+**默认只监听 IPv4**。传给程序的是 `0.0.0.0:端口`，程序对 `0.0.0.0` 只开 IPv4（Go 遇到通配地址默认会开双栈）。
+飞牛多半有公网 IPv6，双栈监听等于把 18561、18562 直接放到互联网上，应用中心审核也不允许。
+用户在安装或应用设置的向导里选「IPv6 访问：打开」时，回调写入 `var/ipv6`，`cmd/main` 改传 `[::]:端口`；
+升级不走这两个回调，所以升级后默认关，之前开过的要在应用设置里再选一次。启动日志的「监听=」写着当前是哪种。
 
 **3. 起进程并降权**
 

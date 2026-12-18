@@ -39,10 +39,7 @@
                     <Grid>
                         <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
                             <Image x:Name="BrandFishImage" Width="30" Height="30" Stretch="Uniform" />
-                            <StackPanel Spacing="0" VerticalAlignment="Center">
-                                <TextBlock Text="TrackFerry" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" />
-                                <TextBlock Text="曲库渡口" FontSize="12" Foreground="{ThemeResource TfInk3Brush}" />
-                            </StackPanel>
+                            <TextBlock Text="TrackFerry" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{ThemeResource TfInkBrush}" />
                         </StackPanel>
                         <Button Style="{StaticResource TfIconButtonStyle}" Click="OnToggleSidebarClick" HorizontalAlignment="Right" Padding="6" ToolTipService.ToolTip="收起侧栏">
                             <controls:MorphIcon Kind="Back" Size="12" Foreground="{ThemeResource TfInk2Brush}" />
@@ -409,7 +406,6 @@
                     </Button>
                     <Button Style="{StaticResource TfIconButtonStyle}" Content="换一个服务端" Click="OnChooseDifferentUpdateServerClick" Padding="20,10" FontSize="14" BorderBrush="{ThemeResource TfLineBrush}" Foreground="{ThemeResource TfInk2Brush}" />
                 </StackPanel>
-                <TextBlock Text="原生客户端仍在公测（Beta），碰到问题欢迎反馈" Margin="0,22,0,0" HorizontalAlignment="Center" FontSize="12" Foreground="{ThemeResource TfInk3Brush}" />
             </StackPanel>
         </Grid>
 
@@ -531,6 +527,9 @@
 
         <!-- 全局 1:1 复刻 Web AddToSheet / NewList 的加入歌单与新建歌单弹窗 -->
         <controls:PlaylistSheetControl x:Name="GlobalPlaylistSheet" />
+
+        <!-- 传声：按住光球说话，窗口四周的光也由它画 -->
+        <controls:AnnouncePanelControl x:Name="GlobalAnnouncePanel" />
 
         <!-- 操作结果提示：放在最上层、标题栏那一条空白里，不压页面内容；实色底，不透出下面的磨砂 -->
         <Border

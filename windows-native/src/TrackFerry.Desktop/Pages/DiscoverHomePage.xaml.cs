@@ -956,7 +956,7 @@ public sealed partial class DiscoverHomePage : Page
         if (_services.IsLocalPlayer && _showRecent)
         {
             var identity = _services.CurrentMe;
-            var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "清空最近播放？", Content = "只清空这台电脑上的记录，当前播放列表会保留。",
+            var dialog = new ContentDialog { RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner, XamlRoot = XamlRoot, Title = "清空最近播放？", Content = "只清空这台电脑上的记录，当前播放列表会保留。",
                 PrimaryButtonText = "确认清空", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
             if (await dialog.ShowAsync() == ContentDialogResult.Primary && _services.IsLocalPlayer &&
                 _services.CurrentMe.ServerId == identity.ServerId && _services.CurrentMe.User.Id == identity.User.Id)

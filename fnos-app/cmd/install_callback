@@ -30,6 +30,8 @@ fi
 
 # 记下缓存目录，平时起停时 cmd/main 从这里读（见 cmd/main 的 place_cache）。
 printf '%s\n' "${wizard_cache_dir:-}" > "${TRIM_PKGVAR}/cache_dir" 2>/dev/null
+# IPv6 开关：只有明确选了 true 才打开，其余一律只监听 IPv4（见 cmd/main 的 listen_host）。
+[ "${wizard_ipv6:-false}" = "true" ] && echo on > "${TRIM_PKGVAR}/ipv6" 2>/dev/null || rm -f "${TRIM_PKGVAR}/ipv6" 2>/dev/null
 
 echo "$(date '+%Y-%m-%d %H:%M:%S') 安装完成，数据在 ${TRIM_PKGVAR}/data" >> "${LOG}" 2>/dev/null
 

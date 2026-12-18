@@ -523,6 +523,12 @@ func (c *Client) CreatePlaylist(ctx context.Context, name string) (string, error
 	return "", nil
 }
 
+// DeletePlaylist deletes a playlist on the server.
+func (c *Client) DeletePlaylist(ctx context.Context, id string) error {
+	var r response
+	return c.call(ctx, "deletePlaylist", url.Values{"id": {id}}, &r)
+}
+
 // Playlist reads a playlist whole.
 func (c *Client) Playlist(ctx context.Context, id string) (Playlist, error) {
 	var r response

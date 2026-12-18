@@ -30,6 +30,23 @@ type Resume struct {
 // PlaylistKey retains the server identity even if library priorities are reordered.
 func (s *Service) PlaylistKey(ctx context.Context, id string) string { return s.randomListID(ctx, id) }
 
+// ListAliases are the IDs one playlist goes by: a playlist of the first library server is
+// listed by its bare ID and also, in the per-server view, as "kind~ID". Settings kept under
+// either belong to the same playlist. The canonical one (PlaylistKey) comes first.
+func (s *Service) ListAliases(ctx context.Context, id string) []string {
+	key := s.PlaylistKey(ctx, id)
+	out := []string{key}
+	if key != id {
+		out = append(out, id)
+	}
+	if kind, raw, ok := strings.Cut(key, "~"); ok && s.Lib != nil && !strings.Contains(raw, "~") {
+		if server := s.Lib.Active(ctx); server != nil && server.Kind() == kind && raw != id {
+			out = append(out, raw)
+		}
+	}
+	return out
+}
+
 func (s *Service) PlaylistListening(ctx context.Context, id string) Listening {
 	id = s.PlaylistKey(ctx, id)
 	v, _ := s.St.Setting(ctx, "lists.listening:"+id)

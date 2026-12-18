@@ -190,6 +190,12 @@ find_ffmpeg() {
     return 0
 }
 
+# 默认只在 IPv4 上监听：飞牛多半有公网 IPv6，双栈监听会让两个端口直接暴露在互联网上。
+# 用户在向导里明确打开「允许 IPv6 访问」才监听 [::]（ipv6 文件由安装、改设置的回调写入）。
+listen_host() {
+    if [ -f "${TRIM_PKGVAR}/ipv6" ]; then echo "[::]"; else echo "0.0.0.0"; fi
+}
+
 lan_ip() {
     local ip
     ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit }}')"
@@ -386,8 +392,9 @@ start() {
     write_conf
 
     export TRACKFERRY_CONFIG="${CONF}"
-    export TRACKFERRY_LISTEN="0.0.0.0:${PORT}"
-    export TRACKFERRY_TV_LISTEN="0.0.0.0:${TVPORT}"
+    LISTEN_HOST="$(listen_host)"
+    export TRACKFERRY_LISTEN="${LISTEN_HOST}:${PORT}"
+    export TRACKFERRY_TV_LISTEN="${LISTEN_HOST}:${TVPORT}"
     export TRACKFERRY_URL="${PUBURL}"
     export TRACKFERRY_TAKEOVER="*"
     # 能检查有没有新版本，但安装归应用中心：设 TRACKFERRY_PACKAGED，程序就不会去下载替换自己，
@@ -456,7 +463,7 @@ start() {
         exit 1
     fi
 
-    log "已启动 pid=$(cat "${PID_FILE}") 端口=${PORT} 电视端口=${TVPORT} 默认取歌地址=${PUBURL} 转码=${FFMPEG_BIN:-无}"
+    log "已启动 pid=$(cat "${PID_FILE}") 端口=${PORT} 电视端口=${TVPORT} 监听=$([ "${LISTEN_HOST}" = "[::]" ] && echo "IPv4+IPv6（已在设置里打开 IPv6 访问）" || echo "仅 IPv4") 默认取歌地址=${PUBURL} 转码=${FFMPEG_BIN:-无}"
     if setup_finished; then
         clear_code
     else

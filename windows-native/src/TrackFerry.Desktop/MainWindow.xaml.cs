@@ -300,6 +300,7 @@ public sealed partial class MainWindow : Window
             GlobalEqualizerPanel.RefreshTheme();
             if (GlobalThemePanel.IsOpen) GlobalThemePanel.RefreshVisuals();
             GlobalPlaylistSheet.RefreshTheme();
+            GlobalAnnouncePanel.RefreshTheme();
             UpdateNavSelectionVisual();
             _ = LoadSidebarPlaylistsAsync();
         }
@@ -685,6 +686,7 @@ public sealed partial class MainWindow : Window
         var minimized = _appWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Minimized;
         var paused = minimized || !_appWindow.IsVisible || ImmersiveOverlayHost.Visibility != Visibility.Visible;
         _immersiveOverlayPage?.SetRenderPaused(paused);
+        GlobalAnnouncePanel.OnWindowVisible(!minimized && _appWindow.IsVisible);
     }
 
     public void OpenSettings() => NavigateToSection("settings");
@@ -768,6 +770,7 @@ public sealed partial class MainWindow : Window
 
         var dialog = new ContentDialog
         {
+            RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
             Title = "使用模式",
             Content = panel,
             CloseButtonText = "取消",
@@ -1070,6 +1073,16 @@ public sealed partial class MainWindow : Window
         DeviceSwitchDrawer.Visibility = Visibility.Collapsed;
         GlobalCommentsDrawer.Close();
         GlobalEqualizerPanel.Open();
+    }
+
+    public void OpenAnnouncePanel()
+    {
+        RightDrawerBorder.Visibility = Visibility.Collapsed;
+        DeviceSwitchDrawer.Visibility = Visibility.Collapsed;
+        GlobalCommentsDrawer.Close();
+        GlobalEqualizerPanel.Close();
+        GlobalThemePanel.Close();
+        GlobalAnnouncePanel.Open();
     }
 
     private void OnOpenEqQuickMenuClick(object sender, RoutedEventArgs e)
@@ -1739,7 +1752,7 @@ public sealed partial class MainWindow : Window
         ShowToast($"音量 {Math.Round(_services.PlaybackStore.Volume * 100)}%");
     }
 
-    private bool FocusOwnsPlaybackKey() =>
+    private bool FocusOwnsPlaybackKey() => GlobalAnnouncePanel.IsOpen ||
         FocusManager.GetFocusedElement(RootShell.XamlRoot) is TextBox or PasswordBox or AutoSuggestBox or RichEditBox
             or Microsoft.UI.Xaml.Controls.Primitives.ButtonBase or ComboBox or ListViewItem or Slider or ToggleSwitch;
 
@@ -1758,7 +1771,12 @@ public sealed partial class MainWindow : Window
 
     private void OnEscapeAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (_immersiveOverlayPage?.CloseStagePanel() == true)
+        if (GlobalAnnouncePanel.IsOpen)
+        {
+            GlobalAnnouncePanel.Close();
+            args.Handled = true;
+        }
+        else if (_immersiveOverlayPage?.CloseStagePanel() == true)
         {
             args.Handled = true;
         }

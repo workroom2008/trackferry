@@ -32,6 +32,8 @@ Go 单进程：对话轮询、路由、接管、音频服务和管理接口都�
 | `internal/lists` | 收藏写入结果、指定曲库的歌单、随机排除和歌单进度 |
 | `internal/takeover` | 接管闭环、跟随播放、打断后续播、连播队列；按口令分派 |
 | `internal/stream` | 音频 HTTP 服务：短期令牌、Range、取流记录、在线流代理、从中间开始、无损转 MP3 |
+| `internal/voice` | 传声的录音：读 WAV、统一采样率和响度、加提示音，都在内存里 |
+| `internal/outside` | 取别人给的音频网址：按实际连上的地址检查，不让外人借它打开内网 |
 | `internal/cache` | 听过的线上歌另存一份，再点时不用问线上 |
 | `internal/space` | 所有缓存共用一个上限：线上歌、转好的 MP3、平台封面、曲库小封面 |
 | `internal/netcover` | 平台封面落盘缓存，同一张只取一次，取不到的一段时间内不再问 |
@@ -43,7 +45,7 @@ Go 单进程：对话轮询、路由、接管、音频服务和管理接口都�
 | `internal/tv` | 电视端的配对凭据、服务身份与遥控状态 |
 | `internal/listrules` | 播放列表各端共用的规则（页数、单曲跟多少首、「接下来」怎么排），由 `design/list-rules.json` 生成，不手改 |
 | `internal/aimode` | AI 问答（实验性）：进入口令后把问题交给用户自己的大模型，回答播报到音箱 |
-| `internal/home` | 给 Home Assistant 的音箱状态：只推送有意义的变化；没有连接时不查询 |
+| `internal/home` | 给 Home Assistant 的音箱状态：只推送有意义的变化；没有连接时不查询。翻曲库、点歌和播报在 `internal/api/hass.go` |
 | `internal/live` | 把正在发生的事实时告诉管理页，只报告不决定 |
 | `internal/api` | 管理 JSON 接口、SSE 事件、电视与本机播放接口、健康检查、管理员与家庭成员会话；原生客户端接口 `/api/client/v1/*`（设备令牌、增量曲库同步、按角色校验每条路由） |
 | `internal/auth` | 管理密码哈希、首次初始化码、登录限速 |
@@ -114,7 +116,7 @@ Go 单进程：对话轮询、路由、接管、音频服务和管理接口都�
 - 原生 Android TV 端复用曲库、音频与歌词接口，用电视自己的媒体时钟播放。配对凭据、服务身份和遥控状态在 `internal/tv`。见 [Android TV](android-tv.md)。
 - `internal/cast` 搜索局域网里的 DLNA 和 Chromecast 设备；打开的设备按电视的方式由服务端驱动，掉线重连、换 IP 跟上。连播、遥控、换歌和电视走同一套。
 
-## 原生客户端（Beta）
+## 原生客户端
 
 安卓（`android-native`，Kotlin + Jetpack Compose + Media3）和 Windows（`windows-native`，WinUI 3 + .NET 8）走同一套原生通道 `/api/client/v1/*`，契约见 [openapi-client-v1.yaml](openapi-client-v1.yaml)。两端共用 Rust 核心 `native-core/tf-core`：用密码换设备令牌、增量同步曲库到本机 SQLite、排播放队列、核对发布签名；Windows 另用 `tf-audio-desktop` 经 WASAPI 出声。界面颜色和尺寸从 `design/tokens.json` 生成，网页是设计基准，`design/parity` 负责比对。
 
@@ -151,6 +153,8 @@ Go 单进程：对话轮询、路由、接管、音频服务和管理接口都�
 - 有人和小爱闲聊后音箱停了，等小爱按答复长度估算说完，从断点前 1.5 秒重新推送（MP3、FLAC、WAV 从中间切，其他格式从头）。刚开播时没听到原因就停了，当作小爱插话，说完接着放一次。
 - 听者要求暂停、停止、安静，或小爱去放别的时不续播；停了 15 分钟不再等。
 - 实体按键暂停时，有些固件仍报“在播”：进度动过、之后连续两次不动，就当作暂停（`frozen`）。
+
+传声和推送音频的插播走同一条路（`interject.go`）：我们的歌先记下断点停住，插播的声音取完、播完后从断点重新推送；小爱自己在放的内容不归我们管，播完不代为恢复。单独设的音量播完还原，原来的音量先存进数据库，中途重启也能还原。同一台音箱上后来的插播排在前一段后面。
 
 `Player.Elapsed` 与 `Phase` 经 `/api/live` 给出，页面的歌词与“正在播放”只认它。
 

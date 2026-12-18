@@ -224,7 +224,9 @@ public sealed record PlaylistItem(
     bool IsReadOnly = false,
     bool CanManage = true,
     string ManagersLabel = "",
-    int LastPlayedIndex = -1
+    int LastPlayedIndex = -1,
+    // 曲库服务器上的歌单能不能从这里删（本地歌单总能删）
+    bool Deletable = false
 )
 {
     public int DisplayTrackCount => TrackCount >= 0 ? TrackCount : TrackIds.Count;

@@ -1,4 +1,5 @@
 using TrackFerry.CoreBridge.Models;
+using TrackFerry.CoreBridge.Voice;
 using TrackFerry.CoreBridge.State;
 
 namespace TrackFerry.CoreBridge.Data;
@@ -176,6 +177,15 @@ public interface ITrackFerryApiClient : IDisposable
     Task<ApiActionResult> SaveDeviceNameAsync(string name, CancellationToken ct = default);
     Task<ApiActionResult> SaveHomeAssistantEnabledAsync(bool enabled, CancellationToken ct = default);
     Task<(bool Ok, string? Token, string Message)> GenerateHomeAssistantTokenAsync(CancellationToken ct = default);
+    // 传声：把一段录音播到音箱上
+    Task<(AnnounceTargets? Targets, string Error)> GetAnnounceTargetsAsync(CancellationToken ct = default);
+    Task<(AnnounceJob? Job, string Error)> SendAnnounceAsync(byte[] wav, IReadOnlyList<string> speakers, int volume, bool chime, CancellationToken ct = default);
+    Task<(AnnounceJob? Job, string Error)> GetAnnounceAsync(string id, CancellationToken ct = default);
+    Task<(AnnounceJob? Job, string Error)> StopAnnounceAsync(string id, CancellationToken ct = default);
+    // 推送音频：别的程序用令牌推网址
+    Task<(PushSettings? Settings, string Error)> GetPushSettingsAsync(CancellationToken ct = default);
+    Task<(PushSettings? Settings, string Error)> SavePushSettingsAsync(PushSettings settings, CancellationToken ct = default);
+    Task<(string? Token, string Error)> GeneratePushTokenAsync(CancellationToken ct = default);
     Task<ApiActionResult> SaveWebhookAsync(string provider, string name, string url, string? keyword, string? signingSecret, string? botToken, string? chatId, int? threadId, IReadOnlyList<string> events, bool on = true, string? id = null, IReadOnlyDictionary<string, string>? templates = null, CancellationToken ct = default);
     Task<ApiActionResult> DeleteWebhookAsync(string webhookId, CancellationToken ct = default);
     Task<ApiActionResult> TestWebhookAsync(string webhookId, CancellationToken ct = default);
@@ -222,6 +232,9 @@ public interface ITrackFerryApiClient : IDisposable
         => Task.FromResult(new ApiActionResult(false, "当前连接不支持闹钟授权"));
     Task<ApiActionResult> SetListManagersAsync(string id, IEnumerable<long> userIds, CancellationToken ct = default)
         => Task.FromResult(new ApiActionResult(false, "当前连接不支持歌单授权"));
+    /// <summary>删除歌单：本地歌单，或曲库服务器上标了 deletable 的歌单（在那边删）。权限由服务端判定。</summary>
+    Task<ApiActionResult> DeleteListAsync(string id, CancellationToken ct = default)
+        => Task.FromResult(new ApiActionResult(false, "当前连接不支持删除歌单"));
     Task<IReadOnlyList<(string Id, string Name)>> GetAssignablePlaylistsAsync(CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<(string, string)>>(Array.Empty<(string, string)>());
     Task<IReadOnlyList<UserDeviceEntry>> GetUserDevicesAsync(long userId, CancellationToken ct = default);

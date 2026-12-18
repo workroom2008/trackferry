@@ -135,6 +135,9 @@ type Server struct {
 	routesMu      sync.RWMutex
 	routes        map[string]RouteRole
 	experience    experienceRequests
+	announces     announceJobs
+	pushes        pushRate
+	haPushes      pushRate
 }
 
 const (
@@ -388,6 +391,27 @@ func (s *Server) Handler() http.Handler {
 		member("POST /api/devices/{id}/control", s.control)
 		member("GET /api/devices/{id}/control", s.controlState)
 	}
+	if s.Stream != nil {
+		admin("GET /api/push/settings", s.pushSettings)
+		admin("PUT /api/push/settings", s.pushSettingsSave)
+		admin("POST /api/push/settings/token", s.pushToken)
+	}
+	if s.Engine != nil && s.Stream != nil {
+		member("GET /api/announce", s.announceTargets)
+		member("POST /api/announce", s.announce)
+		member("GET /api/announce/{id}", s.announceState)
+		member("DELETE /api/announce/{id}", s.announceStop)
+
+		// 外部程序推送音频网址，用单独的令牌
+		push := func(pattern string, h http.HandlerFunc) {
+			s.recordRoute(pattern, RoutePush)
+			mux.Handle(pattern, s.pushAuth(h))
+		}
+		push("GET /api/push/speakers", s.pushSpeakers)
+		push("POST /api/push", s.push)
+		push("GET /api/push/jobs/{id}", s.pushState)
+		push("DELETE /api/push/jobs/{id}", s.pushStop)
+	}
 	if s.Home != nil {
 		member("GET /api/home", s.homeStatus)
 		admin("PUT /api/home", s.homeSwitch)
@@ -400,6 +424,17 @@ func (s *Server) Handler() http.Handler {
 		ha("GET /api/ha/events", s.haEvents)
 		if s.Engine != nil {
 			ha("POST /api/ha/speakers/{id}/control", s.control)
+			if s.Stream != nil {
+				ha("POST /api/ha/speakers/{id}/play", s.haPlay)
+				ha("POST /api/ha/speakers/{id}/say", s.haSay)
+				ha("POST /api/ha/announce", s.haAnnounce)
+				ha("GET /api/ha/announce/{id}", s.haJob)
+				ha("DELETE /api/ha/announce/{id}", s.haJob)
+			}
+		}
+		if s.Library != nil {
+			ha("GET /api/ha/browse", s.haBrowse)
+			ha("GET /api/ha/search", s.haSearch)
 		}
 		if s.Feiniu != nil && s.Library != nil {
 			ha("GET /api/ha/cover/{id}", s.cover)
@@ -453,7 +488,7 @@ func (s *Server) Handler() http.Handler {
 		admin("PUT /api/lists/home", s.listsHome)
 		admin("POST /api/lists/copy-feiniu", s.listsCopy)
 		member("POST /api/lists", s.listCreate)
-		admin("POST /api/lists/playlist-writes", s.writePlaylists)
+		member("POST /api/lists/playlist-writes", s.writePlaylists) // same rule as adding to one list
 		member("PATCH /api/lists/{id}", s.listRename)
 		member("DELETE /api/lists/{id}", s.listDelete)
 		member("POST /api/lists/{id}/items", s.listAdd)

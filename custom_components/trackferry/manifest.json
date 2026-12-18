@@ -1,6 +1,7 @@
 {
   "domain": "trackferry",
   "name": "TrackFerry",
+  "after_dependencies": ["frontend", "media_source"],
   "codeowners": ["@madrays"],
   "config_flow": true,
   "dependencies": ["http", "websocket_api"],
@@ -9,5 +10,5 @@
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/madrays/trackferry/issues",
   "requirements": [],
-  "version": "0.2.0"
+  "version": "0.4.0"
 }

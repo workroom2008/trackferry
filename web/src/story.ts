@@ -16,7 +16,7 @@ const asked = (l?: Layer | null) => !!l && l.state !== 'skipped' && l.state !== 
 const BUILTIN_ONLINE: readonly SourceName[] = ['kuwo', 'kugou', 'migu', 'netease'];
 
 /** Steps of the song itself, after it was put on. */
-export const after = new Set(['ended', 'paused', 'continued', 'talked', 'resume', 'stopped']);
+export const after = new Set(['ended', 'paused', 'continued', 'talked', 'resume', 'clip', 'stopped']);
 
 function orderedOnlineKeys(layers: Partial<Record<SourceName, Layer>>, routeLayers?: Layer[]): SourceName[] {
   const seen = new Set<SourceName>();

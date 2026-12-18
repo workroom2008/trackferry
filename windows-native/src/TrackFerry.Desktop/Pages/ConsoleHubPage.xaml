@@ -186,6 +186,22 @@
                     </Button>
                     <Border Height="1" Background="{ThemeResource TfLineBrush}" />
                 </StackPanel>
+                <!-- 传声：紧跟列表。和网页一样只给看得见的 74 的球留位置，光晕溢出到四周，不把它挤到底栏下面 -->
+                <StackPanel Spacing="2" HorizontalAlignment="Center" Margin="0,-8,0,0">
+                    <Grid Width="104" Height="74" Margin="0,0,0,8" HorizontalAlignment="Center">
+                        <controls:AuroraView x:Name="AnnounceOrb" Width="104" Height="104" Margin="0,-15" />
+                        <!-- 只有看得见的光球能按：圆以外没有填充，点不到 -->
+                        <Button x:Name="AnnounceButton" Click="OnAnnounceClick" Width="74" Height="74" CornerRadius="37" HorizontalAlignment="Center" VerticalAlignment="Center" UseSystemFocusVisuals="True" AutomationProperties.Name="传声，按住说话，在音箱上播出来">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Ellipse Fill="Transparent" />
+                                </ControlTemplate>
+                            </Button.Template>
+                        </Button>
+                    </Grid>
+                    <TextBlock Text="传声" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" Foreground="{ThemeResource TfInkBrush}" />
+                    <TextBlock Text="说一句话，在家里的音箱上播出来" FontSize="12.5" HorizontalAlignment="Center" Foreground="{ThemeResource TfInk2Brush}" />
+                </StackPanel>
 
             </StackPanel>
         </ScrollViewer>

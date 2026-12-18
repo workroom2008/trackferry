@@ -280,6 +280,14 @@ func (n *Navidrome) CreatePlaylist(ctx context.Context, name string, _ []byte) (
 	return id, n.done(err)
 }
 
+func (n *Navidrome) DeletePlaylist(ctx context.Context, id string) error {
+	c, err := n.client()
+	if err != nil {
+		return err
+	}
+	return n.done(c.DeletePlaylist(ctx, id))
+}
+
 func (n *Navidrome) PutInPlaylist(ctx context.Context, playlist, guid string, on bool) (bool, error) {
 	c, err := n.client()
 	if err != nil {

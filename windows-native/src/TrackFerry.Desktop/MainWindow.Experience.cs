@@ -1,3 +1,4 @@
+using TrackFerry.Desktop.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using TrackFerry.CoreBridge.Data;
@@ -148,6 +149,7 @@ public sealed partial class MainWindow
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var dialog = new ContentDialog
         {
+            RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
             Title = "成员播放权限", CloseButtonText = "返回", XamlRoot = RootShell.XamlRoot,
             Content = new ScrollViewer { Content = panel, MaxHeight = Math.Max(200, RootShell.ActualHeight - 250) }
         };

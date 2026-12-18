@@ -20,7 +20,21 @@ func (s *Server) serveSpeech(w http.ResponseWriter, r *http.Request, it *item) {
 		}
 	}
 	original := *it
+	var stray func()
+	late := original.data == nil && r.Method == http.MethodGet && time.Since(h.strayAt) >= strayGap
+	if late {
+		h.strayAt, stray = time.Now(), h.stray
+	}
 	h.mu.Unlock()
+	if late {
+		// Not logged like a first fetch would hide a speaker still on it after it is over.
+		if s.Log != nil {
+			s.Log.Info("音频　播完了音箱还来取", "音频", h.Label, "范围", r.Header.Get("Range"), "来自", remoteIP(r))
+		}
+		if stray != nil {
+			go stray()
+		}
+	}
 
 	if original.data != nil && r.Method == http.MethodGet {
 		s.serve(w, r, &original)

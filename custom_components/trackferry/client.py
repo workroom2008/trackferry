@@ -14,9 +14,13 @@ from yarl import URL
 from .const import SCHEMA_VERSION, SILENCE_SECONDS
 
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=10)
+# Finding a song on a platform, or a slow address, takes the service a while.
+PLAY_TIMEOUT = aiohttp.ClientTimeout(total=45)
+UPLOAD_TIMEOUT = aiohttp.ClientTimeout(total=90)
 STREAM_TIMEOUT = aiohttp.ClientTimeout(total=None, connect=10, sock_connect=10, sock_read=SILENCE_SECONDS)
 JSON_LIMIT = 2 * 1024 * 1024
 IMAGE_LIMIT = 8 * 1024 * 1024
+AUDIO_LIMIT = 8 * 1024 * 1024
 EVENT_LIMIT = 2 * 1024 * 1024
 
 
@@ -114,11 +118,12 @@ class TrackFerryClient:
         if response.status not in (200, 204):
             raise TrackFerryError(f"HTTP {response.status}")
 
-    async def _read(self, path: str, limit: int, query: dict[str, str] | None = None) -> tuple[bytes, str]:
+    async def _read(self, path: str, limit: int, query: dict[str, str] | None = None,
+                    timeout: aiohttp.ClientTimeout = REQUEST_TIMEOUT) -> tuple[bytes, str]:
         try:
             # A redirect could carry the token to another host.
             async with self._session.get(self._url(path, query), headers=self._headers,
-                                         timeout=REQUEST_TIMEOUT, allow_redirects=False) as response:
+                                         timeout=timeout, allow_redirects=False) as response:
                 await self._raise(response)
                 body = bytearray()
                 async for chunk in response.content.iter_chunked(65536):
@@ -157,22 +162,78 @@ class TrackFerryClient:
         if name == path or not name or any(c in name for c in "/\\?#") or name in (".", ".."):
             raise TrackFerryError("Unexpected path")
 
-    async def control(self, speaker_id: str, action: str, **values: Any) -> None:
-        path = f"/api/ha/speakers/{quote(speaker_id, safe='')}/control"
+    async def _send(self, path: str, timeout: aiohttp.ClientTimeout = REQUEST_TIMEOUT,
+                    query: list[tuple[str, str]] | None = None, **body: Any) -> dict[str, Any]:
+        """Ask for something to be done. What the service says about a refusal is kept."""
+        url = self._url(path)
+        if query:
+            url = url.with_query(query)
         try:
-            async with self._session.post(self._url(path), headers=self._headers,
-                                          json={"action": action, **values}, timeout=REQUEST_TIMEOUT,
-                                          allow_redirects=False) as response:
-                if response.status in (400, 409, 502):
-                    message = ""
+            async with self._session.post(url, headers=self._headers, timeout=timeout,
+                                          allow_redirects=False, **body) as response:
+                if response.status in (200, 202, 204):
                     try:
-                        message = str((await response.json()).get("message", ""))[:200]
-                    except (ValueError, aiohttp.ClientError, AttributeError):
-                        pass
-                    raise ControlError(message or f"HTTP {response.status}")
-                await self._raise(response)
+                        data = await response.json() if response.status != 204 else {}
+                    except (ValueError, aiohttp.ContentTypeError):
+                        data = {}
+                    return data if isinstance(data, dict) else {}
+                message = ""
+                try:
+                    message = str((await response.json()).get("message", ""))[:200]
+                except (ValueError, aiohttp.ClientError, AttributeError):
+                    pass
+                if response.status == 401:
+                    raise AuthError("Token not accepted")
+                raise ControlError(message or f"HTTP {response.status}")
         except (aiohttp.ClientError, TimeoutError) as err:
             raise ControlError(type(err).__name__) from err
+
+    @staticmethod
+    def _speaker(speaker_id: str, what: str) -> str:
+        return f"/api/ha/speakers/{quote(speaker_id, safe='')}/{what}"
+
+    async def control(self, speaker_id: str, action: str, **values: Any) -> None:
+        await self._send(self._speaker(speaker_id, "control"), json={"action": action, **values})
+
+    async def play(self, speaker_id: str, **what: Any) -> dict[str, Any]:
+        """Play a row of the library (id), what words ask for (text) or an address (url)."""
+        return await self._send(self._speaker(speaker_id, "play"), PLAY_TIMEOUT, json=what)
+
+    async def say(self, speaker_id: str, text: str) -> None:
+        await self._send(self._speaker(speaker_id, "say"), PLAY_TIMEOUT, json={"text": text})
+
+    async def announce(
+        self, speaker_id: str, sound: bytes | None = None, volume: int | None = None, url: str | None = None
+    ) -> dict[str, Any]:
+        """Play a recording over what is on; a song goes on afterwards.
+
+        Give the recording itself, or an address TrackFerry fetches under its own rules for
+        addresses at home.
+        """
+        query = [("device", speaker_id)]
+        if volume is not None:
+            query.append(("volume", str(volume)))
+        if url is not None:
+            query.append(("url", url))
+            return await self._send("/api/ha/announce", UPLOAD_TIMEOUT, query, data=b"")
+        return await self._send("/api/ha/announce", UPLOAD_TIMEOUT, query, data=sound)
+
+    async def _rows(self, path: str, query: dict[str, str]) -> dict[str, Any]:
+        body, _ = await self._read(path, JSON_LIMIT, query, PLAY_TIMEOUT)
+        try:
+            data = json.loads(body)
+        except ValueError as err:
+            raise TrackFerryError("Invalid JSON") from err
+        if not isinstance(data, dict):
+            raise TrackFerryError("Unexpected message")
+        return data
+
+    async def browse(self, media_id: str = "") -> dict[str, Any]:
+        return await self._rows("/api/ha/browse", {"id": media_id})
+
+    async def search(self, words: str, online: bool = True) -> list[dict[str, Any]]:
+        data = await self._rows("/api/ha/search", {"q": words[:100], "online": "1" if online else "0"})
+        return [row for row in data.get("results") or [] if isinstance(row, dict)]
 
     async def events(self) -> AsyncIterator[Event]:
         try:

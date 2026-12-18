@@ -174,17 +174,17 @@ export function AIMode({ devices, open, initially, onOpen }: { devices: Device[]
   return <section className="ai-mode glass" aria-labelledby="ai-title">
     <div className="ai-entry">
       <div className="ai-wave" aria-hidden="true">{[9, 17, 28, 16, 32, 21, 12].map((h, i) => <i key={i} style={{ height: h }} />)}</div>
-      <div><h2 id="ai-title">AI 问答 <span className="ai-beta">实验性</span></h2><p>{report?.config.enabled ? `${enabledCount} 台音箱已启用 · ${report.config.phrase}` : '在小爱音箱上问大模型，用选好的声音播报。'}</p></div>
+      <div><h2 id="ai-title">AI 问答 <span className="ai-beta">仅供娱乐</span></h2><p>{report?.config.enabled ? `${enabledCount} 台音箱已启用 · ${report.config.phrase}` : '在小爱音箱上问大模型，用选好的声音播报。'}</p></div>
       <button className="btn" type="button" aria-haspopup="dialog" onClick={() => onOpen(true)}>配置 AI 问答</button>
     </div>
-    {open && <Sheet title="AI 问答配置 · 实验性" className="ai-sheet" onClose={() => { if (!busy) onOpen(false); }} footer={draft && <footer className="ai-footer">
+    {open && <Sheet title="AI 问答配置 · 仅供娱乐" className="ai-sheet" onClose={() => { if (!busy) onOpen(false); }} footer={draft && <footer className="ai-footer">
       <label><input type="checkbox" disabled={!!busy} checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} />启用 AI 问答</label>
       <div role="status" className={feedback?.error ? 'ai-warn' : 'ai-note'}>{busy ? `正在${busy}…` : feedback?.text ?? (dirty ? '有未保存的修改' : '')}</div>
       <button className="btn btn-primary" type="button" disabled={!!busy || !dirty} onClick={() => void save()}>保存配置</button>
     </footer>}>
       {draft ? <fieldset className="ai-editor" disabled={!!busy}>
       <legend className="ai-sr">AI 问答配置</legend>
-      <p className="ai-beta-note" role="note">实验性功能，不同音箱表现不一。出问题时附上“运行记录”反馈。</p>
+      <p className="ai-beta-note" role="note">实际测试体验较差，仅供娱乐。不同音箱表现不一，出问题时附上“运行记录”反馈。</p>
       <div className="ai-console">
         <aside className="ai-sidebar">
           <nav aria-label="AI 问答配置">{sections.map(([id, title]) => <button key={id} type="button" aria-current={id === tab ? 'page' : undefined} onClick={() => { setTab(id); setFeedback(undefined); }}>{title}<span aria-hidden="true">›</span></button>)}</nav>

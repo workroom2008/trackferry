@@ -1,3 +1,4 @@
+using TrackFerry.Desktop.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
@@ -61,6 +62,9 @@ public sealed partial class PlaylistDetailPage : Page
             PlaylistTitleText.Text = _playlist.Name;
             PlaylistDescText.Text = _playlist.Description;
             PlaylistCoverImage.Source = BrandAssets.PlaylistCover(_playlist.CoverUri);
+            // 和网页、安卓一致：有管理权，且是本地歌单或曲库那边允许删的，才给删除
+            DeletePlaylistBtn.Visibility = _services.ActiveRepository is CoreMusicRepository && !_playlist.IsReadOnly && _playlist.CanManage
+                && (_playlist.SourceKind == "local" || _playlist.Deletable) ? Visibility.Visible : Visibility.Collapsed;
 
             if (!string.IsNullOrEmpty(_playlist.LastPlayedTrackId))
             {
@@ -131,6 +135,34 @@ public sealed partial class PlaylistDetailPage : Page
     {
         var result = await _services.ActiveRepository.DownloadSelectionAsync(_tracks);
         _services.MainWindow?.ShowToast(result);
+    }
+
+    private async void OnDeletePlaylistClick(object sender, RoutedEventArgs e)
+    {
+        if (_playlist is null || _services.ActiveRepository is not CoreMusicRepository repository) return;
+        var where = _playlist.SourceKind == "local" ? "" : "在曲库服务器上";
+        var dialog = new ContentDialog
+        {
+            RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
+            XamlRoot = XamlRoot,
+            Title = "删除歌单",
+            Content = _playlist.SourceKind == "local"
+                ? $"删除「{_playlist.Name}」？里面的歌曲会留在曲库和收藏中。"
+                : $"{where}删除「{_playlist.Name}」？那边的 App 里也会一起消失，里面的歌曲会留在曲库和收藏中。",
+            PrimaryButtonText = "删除",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        DeletePlaylistBtn.IsEnabled = false;
+        var result = await repository.DeletePlaylistAsync(_playlist.Id);
+        _services.MainWindow?.ShowToast(result.Message);
+        if (!result.Ok)
+        {
+            DeletePlaylistBtn.IsEnabled = true;
+            return;
+        }
+        if (Frame.CanGoBack) Frame.GoBack();
     }
 
     private void OnBackClick(object sender, RoutedEventArgs e)

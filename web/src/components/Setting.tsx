@@ -79,4 +79,6 @@ export const HouseIcon = () => draw(<path d="M4 11.5 12 4.5l8 7M6 10v9.5h12V10M1
 export const NotesIcon = () => draw(<><path d="M9 18V6l10-2v12" /><circle cx="6.5" cy="18" r="2.5" /><circle cx="16.5" cy="16" r="2.5" /></>);
 export const PhoneIcon = () => draw(<><rect x="7" y="3" width="10" height="18" rx="2.2" /><path d="M11 17.5h2" /></>);
 export const PushIcon = () => draw(<><path d="M4 12h10M10 7.5 14.5 12 10 16.5" /><path d="M18.5 5v14" /></>);
+/** Sound let in from outside: a wave going into a speaker. */
+export const SoundInIcon = () => draw(<><path d="M12.5 4.5h6a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-6" /><path d="M3.5 10.5v3M6.8 8v8M10.1 10v4M13.4 11.2v1.6" /><path d="M17 8.2h.01" /></>);
 export const LinkIcon = () => draw(<><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.2 1.2" /><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2" /></>);

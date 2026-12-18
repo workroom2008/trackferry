@@ -1,3 +1,4 @@
+using TrackFerry.Desktop.Controls;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -93,7 +94,6 @@ public sealed partial class SpeakersPage
             Foreground = new SolidColorBrush(palette.Ink),
             VerticalAlignment = VerticalAlignment.Center
         });
-        titleRow.Children.Add(BuildStereoExpBadge(palette));
         titleCol.Children.Add(titleRow);
         titleCol.Children.Add(new TextBlock
         {
@@ -295,23 +295,6 @@ public sealed partial class SpeakersPage
         };
     }
 
-    private static Border BuildStereoExpBadge(Design.TrackFerryPalette palette) => new()
-    {
-        CornerRadius = new CornerRadius(999),
-        Padding = new Thickness(8, 2, 8, 2),
-        VerticalAlignment = VerticalAlignment.Center,
-        Background = new SolidColorBrush(Color.FromArgb(36, palette.Stone.R, palette.Stone.G, palette.Stone.B)),
-        BorderBrush = new SolidColorBrush(Color.FromArgb(96, palette.Stone.R, palette.Stone.G, palette.Stone.B)),
-        BorderThickness = new Thickness(1),
-        Child = new TextBlock
-        {
-            Text = "实验性",
-            FontSize = 11,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = new SolidColorBrush(palette.Stone)
-        }
-    };
-
     /// <summary>
     /// 立体声组合与专项测试对话框（1:1 对齐 Web 与 Android：无原生 ComboBox、双槽配对台 + 自研音箱清单、宽度严格自适应不裁切）。
     /// </summary>
@@ -377,12 +360,8 @@ public sealed partial class SpeakersPage
             }
         }
 
-        // 顶部实验性前提横幅
-        var bannerRow = new Grid { ColumnSpacing = 10 };
-        bannerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        bannerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var expBadge = BuildStereoExpBadge(palette);
-        expBadge.VerticalAlignment = VerticalAlignment.Top;
+        // 顶部前提横幅
+        var bannerRow = new Grid();
         var bannerText = new TextBlock
         {
             Text = "仅用于已在米家 / 小爱音箱 App 组成原生立体声的两台音箱（不做双推）。请逐条试听，亲耳听到双边出声后再点「满意，启用这个方案」。",
@@ -390,8 +369,6 @@ public sealed partial class SpeakersPage
             Foreground = new SolidColorBrush(palette.Ink2),
             TextWrapping = TextWrapping.Wrap
         };
-        Grid.SetColumn(bannerText, 1);
-        bannerRow.Children.Add(expBadge);
         bannerRow.Children.Add(bannerText);
         rootStack.Children.Add(new Border
         {
@@ -983,6 +960,7 @@ public sealed partial class SpeakersPage
 
         dlg = new ContentDialog
         {
+            RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
             Title = initial is not null ? $"立体声测试 · {initial.Name}" : "新建立体声组合",
             Content = new ScrollViewer
             {

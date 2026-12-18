@@ -575,6 +575,16 @@ func TestListManagersPermissions(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("dad add song should succeed, got %d %s", w.Code, w.Body.String())
 	}
+	// 「加入歌单」面板一次写几张歌单，规则和加进一张一样：成员也能加
+	w, wrote := doJSONReq(t, h, http.MethodPost, "/api/lists/playlist-writes", map[string]any{
+		"ids": []string{listID}, "song": map[string]any{"track_id": trackID},
+	}, dadCk, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("dad batch add should succeed, got %d %s", w.Code, w.Body.String())
+	}
+	if ts, _ := wrote["targets"].([]any); len(ts) != 1 || ts[0].(map[string]any)["status"] == "failed" {
+		t.Fatalf("dad batch add: %v", wrote)
+	}
 
 	// 3. 爸爸（非管理者）删歌、改名、改随机排除、删封面、删整个歌单 → 全部 403 list_locked
 	for _, tc := range []struct {

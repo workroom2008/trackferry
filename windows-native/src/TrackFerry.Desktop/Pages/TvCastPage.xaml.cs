@@ -1,3 +1,4 @@
+using TrackFerry.Desktop.Controls;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -93,6 +94,7 @@ public sealed partial class TvCastPage : Page
             {
                 var confirm = new ContentDialog
                 {
+                    RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
                     Title = $"撤销「{tv.Name}」配对？",
                     Content = "撤销后该电视需要重新扫码或输入 6 位码配对才能接收投屏播放。",
                     PrimaryButtonText = "确认撤销",

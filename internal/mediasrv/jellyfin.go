@@ -629,6 +629,17 @@ func (j *Jellyfin) CreatePlaylist(ctx context.Context, name string, _ []byte) (s
 	return created.ID, err
 }
 
+// DeletePlaylist deletes a playlist on the server (Jellyfin and Emby alike: it is an item).
+func (j *Jellyfin) DeletePlaylist(ctx context.Context, id string) error {
+	a, err := j.account()
+	if err != nil {
+		return err
+	}
+	err = j.call(ctx, a, http.MethodDelete, "/Items/"+url.PathEscape(id), nil, nil, nil)
+	j.note(err)
+	return err
+}
+
 // PutInPlaylist adds a song to a playlist, or takes every copy of it out.
 func (j *Jellyfin) PutInPlaylist(ctx context.Context, playlist, guid string, on bool) (bool, error) {
 	all, err := j.playlist(ctx, playlist)

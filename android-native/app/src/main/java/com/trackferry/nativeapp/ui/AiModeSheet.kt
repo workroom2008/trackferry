@@ -360,7 +360,7 @@ internal fun AiModeEntryCard(
                     ) {
                         Text("AI 问答", color = palette.inkBright, fontSize = DesignTokens.TypeSize.titleHero, fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = "实验性",
+                            text = "仅供娱乐",
                             color = palette.stone,
                             fontSize = DesignTokens.TypeSize.micro,
                             fontWeight = FontWeight.Medium,
@@ -723,7 +723,7 @@ internal fun AiModeConfigSheet(
     ) {
         GlassBottomSheet(
             visible = true,
-            title = "AI 问答配置 · 实验性",
+            title = "AI 问答配置 · 仅供娱乐",
             onDismiss = { if (busyLabel.isEmpty()) onDismiss() },
         ) {
             Column(
@@ -752,7 +752,7 @@ internal fun AiModeConfigSheet(
                             .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.playerCoverRadiusDp),
                     ) {
                         Text(
-                            text = "实验性功能，不同音箱表现不一。出问题时附上“运行记录”反馈。",
+                            text = "实际测试体验较差，仅供娱乐。不同音箱表现不一，出问题时附上“运行记录”反馈。",
                             color = palette.ink2,
                             fontSize = DesignTokens.TypeSize.caption,
                             lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,

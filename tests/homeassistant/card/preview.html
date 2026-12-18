@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TrackFerry 卡片预览</title>
+<style>
+body{margin:0;padding:24px 16px;font-family:-apple-system,"PingFang SC",sans-serif;background:var(--page,#f0f2f4);display:grid;gap:24px;justify-items:center}
+body.dark{--page:#111416;--secondary-text-color:#9aa}
+.slot{width:var(--w,400px);max-width:100%}
+</style></head>
+<body>
+<div class="slot" id="slot"></div>
+<script type="module">
+import '../../../custom_components/trackferry/www/trackferry-card.js';
+import { mount } from './mock.js';
+const p = new URLSearchParams(location.search);
+if (p.get('dark') === '1') document.body.classList.add('dark');
+document.getElementById('slot').style.setProperty('--w', (p.get('w') ?? '400') + 'px');
+const card = document.createElement('trackferry-card');
+card.setConfig({ tab: p.get('tab') ?? undefined, theme: p.get('theme') ?? undefined });
+document.getElementById('slot').append(card);
+mount(card);
+window.card = card;
+</script>
+</body></html>

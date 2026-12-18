@@ -45,11 +45,13 @@ type Speaker interface {
 
 // Track is what to play.
 type Track struct {
-	URL       string
-	Route     string // "" (单地址) | "home" | "away"
-	AltURL    string // 双地址且音箱为自动模式时，3 秒未取流切换的另一条线路地址
-	AltRoute  string // 备选线路名："home" | "away"
-	Label     string
+	URL      string
+	Route    string // "" (单地址) | "home" | "away"
+	AltURL   string // 双地址且音箱为自动模式时，3 秒未取流切换的另一条线路地址
+	AltRoute string // 备选线路名："home" | "away"
+	Label    string
+	// Endless: radio, or music made as it is heard. It is watched for longer than any song lasts.
+	Endless   bool
 	Fetched   <-chan struct{} // closed when the speaker requests the stream
 	Restarted <-chan struct{} // closed when the speaker requests it from the start again (looping); optional
 	// Release lets a replay the stream holds back through, when the song is to start over after all; optional.
@@ -95,6 +97,8 @@ type Request struct {
 	Ended         func(End)
 	PlaybackEvent func(PlaybackEvent)
 	Progress      func(positionMS int64, finished bool)
+
+	clips <-chan interjection // announcements for the speaker while this song is on; set by Start
 }
 
 type PlaybackEvent string
@@ -153,6 +157,7 @@ const (
 	StepTalked    = "talked"    // someone talked to Xiao AI over the song
 	StepResume    = "resume"    // we continued the song from where it was
 	StepSeek      = "seek"      // moved to another point of the song
+	StepClip      = "clip"      // paused for an announcement
 	StepStopped   = "stopped"   // the listener stopped it, or something else plays
 	StepEnded     = "ended"     // our track played through (or started over); stopped the repeat
 )
@@ -198,6 +203,8 @@ type device struct {
 	cut      bool          // paused by a stop, so "play" alone does not bring it back
 	hands    chan struct{} // a button was pressed: what is on is what is wanted
 	seeks    chan seek
+	clips    chan interjection // announcements for the run that is on
+	airing   chan struct{}     // one announcement at a time: holds a token while one plays
 
 	vol     sync.Mutex // one mute at a time
 	quiets  int        // requests being decided on
@@ -243,6 +250,8 @@ func (e *Engine) Start(ctx context.Context, req Request) (store.TakeoverRun, err
 	d.heard = heard
 	hands, seeks := make(chan struct{}, 1), make(chan seek, 4)
 	d.hands, d.seeks = hands, seeks
+	clips := make(chan interjection, 4)
+	d.clips, req.clips = clips, clips
 	d.watching, d.cut = false, false
 	e.mu.Unlock()
 
@@ -264,7 +273,10 @@ func (e *Engine) Start(ctx context.Context, req Request) (store.TakeoverRun, err
 			e.mu.Lock()
 			if d.gen == gen {
 				d.cancel, d.released, d.heard, d.watching = nil, nil, nil, false
-				d.hands, d.seeks = nil, nil
+				d.hands, d.seeks, d.clips = nil, nil, nil
+			}
+			for len(clips) > 0 {
+				(<-clips).done <- aired{err: runEnded(runCtx)}
 			}
 			for len(seeks) > 0 {
 				(<-seeks).done <- ErrNoSeek
@@ -338,7 +350,7 @@ func (e *Engine) Run(ctx context.Context, req Request) (store.TakeoverRun, error
 	e.mu.Lock()
 	d := e.devs[req.DeviceID]
 	if d == nil {
-		d = &device{}
+		d = newDevice()
 		e.devs[req.DeviceID] = d
 	}
 	d.hold++
@@ -607,6 +619,10 @@ func (e *Engine) execute(ctx context.Context, req Request, run *store.TakeoverRu
 			volume, muted = v, true
 		}
 	} else if req.Handoff {
+		// An announcement this transfer replaced may have left its own volume on.
+		if v, ok, err := e.st.PendingVolume(bg, dev); err == nil && ok {
+			volume, muted = v, true
+		}
 		// A handoff answers no voice command: nothing of Xiao AI's is about to speak or start, so
 		// one stop, without the mute and the second round, is enough and saves about a second.
 		go func() { stop1 <- e.halt(ctx, dev) }()
@@ -1166,7 +1182,7 @@ func (e *Engine) hold(dev string) func() {
 	defer e.mu.Unlock()
 	d := e.devs[dev]
 	if d == nil {
-		d = &device{}
+		d = newDevice()
 		e.devs[dev] = d
 	}
 	d.hold++

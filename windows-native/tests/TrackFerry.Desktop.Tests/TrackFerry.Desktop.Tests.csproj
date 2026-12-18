@@ -19,6 +19,7 @@
     <Compile Include="..\..\src\TrackFerry.Desktop\Controls\FramePacer.cs" Link="Controls\FramePacer.cs" />
     <Compile Include="..\..\src\TrackFerry.Desktop\Controls\IconAction.cs" Link="Controls\IconAction.cs" />
     <Compile Include="..\..\src\TrackFerry.Desktop\Controls\IconPaths.g.cs" Link="Controls\IconPaths.g.cs" />
+    <Compile Include="..\..\src\TrackFerry.Desktop\Controls\AuroraPixels.cs" Link="Controls\AuroraPixels.cs" />
     <Compile Include="..\..\src\TrackFerry.Desktop\Services\WindowMaterial.cs" Link="Services\WindowMaterial.cs" />
     <Compile Include="..\..\src\TrackFerry.Desktop\Services\StageStyles.cs" Link="Services\StageStyles.cs" />
   </ItemGroup>

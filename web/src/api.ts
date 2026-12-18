@@ -25,6 +25,12 @@ export interface TVSnapshot { playback: TVPlayback; items: TVTrack[] }
 export interface TVCommand extends QueueScope { action: 'load' | 'insert' | 'play' | 'pause' | 'stop' | 'next' | 'previous' | 'seek' | 'jump' | 'mode' | 'remove' | 'volume'; items?: TVRef[]; index?: number; position_ms?: number; mode?: PlayMode; volume?: number; revision?: string; entry?: string; queue_mode?: 'next' | 'last'; source?: string; source_id?: string; name?: string; track_id?: number; ref?: string; only?: string; order?: string; track_ids?: number[] }
 export interface TVResult { id: string; state: 'pending' | 'done' | 'failed' | 'superseded'; message?: string }
 
+export interface AnnounceSpeaker { id: string; name: string; hardware: string; playing: boolean; stereo: boolean }
+export interface AnnounceTargets { speakers: AnnounceSpeaker[]; max_seconds: number; /** why it cannot be used now; empty when it can */ unavailable: string }
+export interface AnnounceJob { id: string; done: boolean; length_ms: number; targets: { device_id: string; name: string; state: 'waiting' | 'playing' | 'done' | 'failed' | 'cancelled'; detail?: string; resumed: boolean }[] }
+/** Who may be pushed to by other programs, and from where. */
+export interface PushConfig { enabled: boolean; speakers: string[]; max_volume: number; quiet_from: string; quiet_to: string; hosts: string[] }
+export interface PushStatus extends PushConfig { has_token: boolean; clock?: NasClock }
 export interface HomeStatus { enabled: boolean; has_token: boolean; connected: number }
 export type VoiceFormatMode = 'mp3' | 'lossless' | 'custom';
 export type VoiceFormatKind = 'mp3' | 'lossless' | 'aac_ogg' | 'hires';
@@ -67,7 +73,7 @@ export interface WriteTarget extends PlaylistSource { status: 'changed' | 'uncha
 export interface FavoriteState { favorite: boolean; locations?: PlaylistSource[] | null; targets?: WriteTarget[] }
 export interface ListManager { id: number; name: string }
 /** 网易云的歌单同步过来的（mirror）和榜单（chart）只能看。 */
-export interface ListInfo extends Playlist { coverId?: string; trackCount: number; local?: boolean; kind?: 'mirror' | 'chart'; read_only?: boolean; source?: string; liked?: boolean; synced_ms?: number; sync_error?: string; library?: number; can_manage?: boolean; managers?: ListManager[] }
+export interface ListInfo extends Playlist { coverId?: string; trackCount: number; local?: boolean; kind?: 'mirror' | 'chart'; read_only?: boolean; source?: string; liked?: boolean; synced_ms?: number; sync_error?: string; library?: number; deletable?: boolean; can_manage?: boolean; managers?: ListManager[] }
 export type EntryState = 'library' | 'online' | 'missing';
 /** A song to keep: one of the library, or an online one by its key. */
 export type SongRef = { track_id: number; key?: undefined } | { key: string; track_id?: undefined; title?: string; artist?: string; album?: string };
@@ -890,7 +896,7 @@ export function setUnauthorizedHandler(f: () => void) {
 async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, cache?: RequestCache, negotiated = false): Promise<T> {
   const headers: Record<string, string> = { 'X-Requested-With': 'trackferry' };
   const version = experienceVersion();
-  if (!remoteEnabled() && /^\/api\/(?:devices|tv|cast|observer|commands|takeover|xiaomi|alarms|playing|listening|sources|acquire|feiniu|library\/missing|intent|route|public-url|home|live)(?:[/?]|$)/.test(path))
+  if (!remoteEnabled() && /^\/api\/(?:devices|tv|cast|observer|commands|takeover|xiaomi|alarms|playing|listening|sources|acquire|feiniu|library\/missing|intent|route|public-url|home|live|announce|push)(?:[/?]|$)/.test(path))
     throw new ApiError(403, 'local_only', '当前使用纯听模式');
   if (path === '/api/session' || negotiated) headers['X-TrackFerry-Experience'] = '1';
   const file = body instanceof Blob ? body : undefined;
@@ -1140,6 +1146,13 @@ export const api = {
   queuePlay: (id: string, s: Coming) => request<void>('POST', `/api/devices/${encodeURIComponent(id)}/queue`, { action: 'play', wish: s.wish, at: s.at, id: s.id }),
   queueRemove: (id: string, s: Coming | null) => request<void>('POST', `/api/devices/${encodeURIComponent(id)}/queue`, s ? { action: 'remove', wish: s.wish, at: s.at, id: s.id } : { action: 'remove', now: true }),
   hereList: (what: { source: string; id?: string; name?: string }) => request<{ list: string; songs: HereListed[]; playlist_id?: string; listening?: PlaylistListening; resume?: PlaylistResume | null }>('GET', `/api/here?${new URLSearchParams(Object.entries(what).filter(([, v]) => v) as [string, string][])}`),
+  announceTargets: () => request<AnnounceTargets>('GET', '/api/announce'),
+  announce: (sound: Blob, devices: string[], volume: number, chime: boolean) => request<AnnounceJob>('POST', `/api/announce?${new URLSearchParams([...devices.map((d) => ['device', d]), ['volume', String(volume)], ['chime', chime ? '1' : '0']])}`, sound),
+  announceState: (id: string) => request<AnnounceJob>('GET', `/api/announce/${encodeURIComponent(id)}`),
+  announceStop: (id: string) => request<AnnounceJob>('DELETE', `/api/announce/${encodeURIComponent(id)}`),
+  pushSettings: () => request<PushStatus>('GET', '/api/push/settings'),
+  setPush: (c: PushConfig) => request<PushStatus>('PUT', '/api/push/settings', c),
+  pushToken: () => request<{ token: string }>('POST', '/api/push/settings/token'),
   home: () => request<HomeStatus>('GET', '/api/home'),
   setHome: (enabled: boolean) => request<HomeStatus>('PUT', '/api/home', { enabled }),
   homeToken: () => request<{ token: string }>('POST', '/api/home/token'),
@@ -1158,7 +1171,7 @@ export const api = {
   rename: (name: string) => request<{ name: string }>('PUT', '/api/me', { name }),
   favorites: (from = 0, source = '', limit = 0) => request<{ tracks: Track[] | null; entries?: ListEntry[]; total: number; sources?: PlaylistSource[]; unavailable?: PlaylistSource[] | null }>('GET', `/api/library/favorites?from=${from}&source=${encodeURIComponent(source)}${limit ? `&limit=${limit}` : ''}`),
   playlists: (source?: string) => request<{ playlists: ListInfo[]; sources?: PlaylistSource[]; unavailable?: PlaylistSource[] | null; linked?: boolean; home?: ListsHome['home']; writable?: boolean }>('GET', `/api/library/playlists${source ? `?source=${encodeURIComponent(source)}` : ''}`),
-  playlist: (guid: string) => request<{ name: string; coverId?: string; local: boolean; from?: string; tracks: Track[]; entries: ListEntry[]; total: number; random_excluded: boolean; listening: PlaylistListening; resume?: PlaylistResume | null; read_only?: boolean; can_manage?: boolean; managers?: ListManager[] }>('GET', `/api/library/playlists/${encodeURIComponent(guid)}`),
+  playlist: (guid: string) => request<{ name: string; coverId?: string; local: boolean; from?: string; deletable?: boolean; tracks: Track[]; entries: ListEntry[]; total: number; random_excluded: boolean; listening: PlaylistListening; resume?: PlaylistResume | null; read_only?: boolean; can_manage?: boolean; managers?: ListManager[] }>('GET', `/api/library/playlists/${encodeURIComponent(guid)}`),
   setPlaylistListening: (id: string, rules: PlaylistListening) => request<PlaylistListening>('PUT', `/api/lists/${encodeURIComponent(id)}/listening`, rules),
   setRandomExcluded: (id: string, exclude: boolean) => request<{ random_excluded: boolean }>('PUT', `/api/lists/${encodeURIComponent(id)}/random-exclusion`, { exclude }),
   listCovers: () => request<{ ids: string[] }>('GET', '/api/lists/covers'),

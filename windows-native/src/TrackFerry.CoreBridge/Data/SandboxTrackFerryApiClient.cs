@@ -6,7 +6,7 @@ namespace TrackFerry.CoreBridge.Data;
 /// <summary>
 /// 全功能高保真沙盒客户端：仅在用户主动选择免登录沙盒演示模式时启用，绝不混入真实连服模式。
 /// </summary>
-public sealed class SandboxTrackFerryApiClient : ITrackFerryApiClient
+public sealed partial class SandboxTrackFerryApiClient : ITrackFerryApiClient
 {
     private readonly List<SpeakerDevice> _speakers;
     private readonly List<StereoPairModel> _stereoPairs = new();

@@ -17,7 +17,14 @@
       },
       "links": {
         "title": "对应已有音箱",
-        "description": "下面是 TrackFerry 里的音箱。请为每台选择 Home Assistant 里已有的同一台，已自动填好能认出来的。选好后点歌实体会放到那台音箱的设备下面，不会多出一台设备；留空则单独建一台。"
+        "description": "为每台选择 Home Assistant 里已有的同一台，能认出来的已经填好。选好后，TrackFerry 的实体会放到那台音箱原来的设备下面，到它的设备页就能看到，不会再列成一台新设备。留空则单独建一台设备；不想要的音箱要在前一步取消勾选，留空并不会去掉它。"
+      },
+      "speakers": {
+        "title": "选择要接入的音箱",
+        "description": "不想要的音箱取消勾选，就不会为它建设备和实体。以后在“配置”里可以再改。",
+        "data": {
+          "speakers": "接入这些音箱"
+        }
       }
     },
     "error": {
@@ -26,7 +33,8 @@
       "not_enabled": "TrackFerry 还没有打开 Home Assistant 开关",
       "unsupported": "TrackFerry 的接口版本不支持",
       "cannot_connect": "连不上 TrackFerry",
-      "repeated": "同一台音箱被选了两次"
+      "repeated": "同一台音箱被选了两次",
+      "none_wanted": "至少选一台音箱"
     },
     "abort": {
       "already_configured": "这个服务已经添加",
@@ -36,15 +44,23 @@
   "options": {
     "step": {
       "init": {
+        "title": "选择要接入的音箱",
+        "description": "不想要的音箱取消勾选，就不会为它建设备和实体。以后在“配置”里可以再改。",
+        "data": {
+          "speakers": "接入这些音箱"
+        }
+      },
+      "links": {
         "title": "对应已有音箱",
-        "description": "下面是 TrackFerry 里的音箱。请为每台选择 Home Assistant 里已有的同一台，已自动填好能认出来的。选好后点歌实体会放到那台音箱的设备下面，不会多出一台设备；留空则单独建一台。"
+        "description": "为每台选择 Home Assistant 里已有的同一台，能认出来的已经填好。选好后，TrackFerry 的实体会放到那台音箱原来的设备下面，到它的设备页就能看到，不会再列成一台新设备。留空则单独建一台设备；不想要的音箱要在前一步取消勾选，留空并不会去掉它。"
       }
     },
     "abort": {
       "not_loaded": "TrackFerry 还没有连上，请稍后再试"
     },
     "error": {
-      "repeated": "同一台音箱被选了两次"
+      "repeated": "同一台音箱被选了两次",
+      "none_wanted": "至少选一台音箱"
     }
   },
   "entity": {
@@ -56,6 +72,11 @@
     "media_player": {
       "player": {
         "name": "点歌"
+      }
+    },
+    "notify": {
+      "say": {
+        "name": "念一句话"
       }
     }
   }

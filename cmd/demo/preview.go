@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -31,6 +32,7 @@ import (
 	"trackferry/internal/stream"
 	"trackferry/internal/takeover"
 	"trackferry/internal/tv"
+	"trackferry/internal/voice"
 	"trackferry/internal/webui"
 	"trackferry/internal/xiaomi"
 )
@@ -251,6 +253,11 @@ func wrapPreviewMotion(next http.Handler, lib *library.Library, log *slog.Logger
 			_, _ = w.Write([]byte(`{"raised":1280,"backers":18,"from":"self","goals":[{"at":2000,"title":"Android 原生客户端","detail":"原生播放内核、锁屏控制、后台保活与离线缓存"},{"at":4000,"title":"iOS 原生客户端","detail":"SwiftUI + AVPlayer 原生体验，CarPlay 与灵动岛"}],"partners":[{"id":1,"name":"渡口听风","amount":20000,"count":2,"message":"小爱终于能听本地无损了","first_at":"2026-01-08","last_at":"2026-03-15"},{"id":2,"name":"青岚","amount":12800,"count":1,"message":"期待原生端","first_at":"2026-01-19","last_at":"2026-01-19"},{"id":3,"name":"灯塔守夜人","amount":10000,"count":1,"message":"界面很舒服","first_at":"2026-02-02","last_at":"2026-02-02"},{"id":4,"name":"山海远客","amount":6600,"count":1,"message":"加油","first_at":"2026-02-14","last_at":"2026-02-14"},{"id":5,"name":"晚潮","amount":5000,"count":1,"first_at":"2026-03-01","last_at":"2026-03-01"},{"id":6,"name":"松风","amount":5000,"count":1,"message":"祝越来越好","first_at":"2026-03-10","last_at":"2026-03-10"}]}`))
 			return
 		}
+		// 0.5 传声：收下录音，按时间演一遍三台音箱的进展（书房那台演示没播成）
+		if rest, ok := strings.CutPrefix(strings.Replace(p, "/api/client/v1/announce", "/api/announce", 1), "/api/announce"); ok {
+			demoAnnounce(w, r, strings.Trim(rest, "/"))
+			return
+		}
 		// 1. 本机慢取流模拟（仅延迟首包，便于验收双弧流光环、进度条流光轨与 0.6s/3.0s 阶梯提示）
 		if r.Method == http.MethodGet && p == "/api/here/audio" {
 			rng := r.Header.Get("Range")
@@ -311,4 +318,59 @@ func wrapPreviewMotion(next http.Handler, lib *library.Library, log *slog.Logger
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+var demoSpeakers = []map[string]any{
+	{"id": "demo-x08c", "name": "客厅小爱", "hardware": "X08C", "playing": true, "stereo": false},
+	{"id": "demo-lx06", "name": "卧室小爱", "hardware": "LX06", "playing": false, "stereo": false},
+	{"id": "demo-l05b", "name": "书房音箱", "hardware": "L05B", "playing": false, "stereo": false},
+}
+
+// demoAnnounce 演示传声：任务号里就带着开始时间和选中的音箱，不用另外记。
+func demoAnnounce(w http.ResponseWriter, r *http.Request, id string) {
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method == http.MethodGet && id == "" {
+		_ = json.NewEncoder(w).Encode(map[string]any{"speakers": demoSpeakers, "max_seconds": 60, "unavailable": ""})
+		return
+	}
+	if r.Method == http.MethodPost {
+		body, err := io.ReadAll(io.LimitReader(r.Body, voice.MaxBytes))
+		if err == nil {
+			_, err = voice.Prepare(body, r.URL.Query().Get("chime") != "0")
+		}
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "bad_audio", "message": err.Error()})
+			return
+		}
+		id = fmt.Sprintf("%d~%s", time.Now().UnixMilli(), strings.Join(r.URL.Query()["device"], "~"))
+		w.WriteHeader(http.StatusAccepted)
+	}
+	began, devices, _ := strings.Cut(id, "~")
+	var ms int64
+	fmt.Sscan(began, &ms)
+	gone := time.Since(time.UnixMilli(ms))
+	state, done := "waiting", false
+	switch {
+	case r.Method == http.MethodDelete:
+		state, done = "cancelled", true
+	case gone > 6*time.Second:
+		state, done = "done", true
+	case gone > 1200*time.Millisecond:
+		state = "playing"
+	}
+	targets := []map[string]any{}
+	for _, d := range strings.Split(devices, "~") {
+		for _, s := range demoSpeakers {
+			if s["id"] != d {
+				continue
+			}
+			t := map[string]any{"device_id": d, "name": s["name"], "state": state, "resumed": state == "done" && s["playing"] == true}
+			if d == "demo-l05b" && done && state == "done" {
+				t["state"], t["detail"] = "failed", "音箱收到了指令，但没有来取声音"
+			}
+			targets = append(targets, t)
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "done": done, "length_ms": 4800, "targets": targets})
 }

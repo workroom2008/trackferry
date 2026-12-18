@@ -12,6 +12,50 @@ function stripProto(u: string) {
   return u.replace(/^https?:\/\//, '');
 }
 
+function hostOf(u: string) {
+  try { return new URL(u).host; } catch { return ''; }
+}
+
+/** Installed to the home screen, or a page in a browser tab. */
+function installed() {
+  return typeof window !== 'undefined' && (matchMedia('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone === true);
+}
+
+/**
+ * A web page stays on the address it was opened with: only the apps change over by themselves.
+ * Says so where both addresses are set, with what the page will do here and away from home.
+ */
+function PageStays({ net }: { net: NetworkState }) {
+  const [copied, setCopied] = useState(false);
+  // The away address a page can be opened with: while a new one waits to be verified, the one
+  // still in use; one that only lets speakers fetch songs is no address for a page.
+  const home = net.home_url;
+  const away = net.away_in_use || (net.away_verified && net.away_client_ok ? net.away_url : '');
+  if (!home || !away) return null;
+  // One name for both (the router at home answers with the NAS): the page works everywhere.
+  if (hostOf(home) === hostOf(away)) return null;
+  const app = installed() ? '添加到主屏的 TrackFerry' : '网页';
+  const atHome = net.current_route !== 'away';
+  const other = atHome ? away : home;
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(other); setCopied(true); setTimeout(() => setCopied(false), 1600); } catch { /* the address is shown */ }
+  };
+  return (
+    <div className="conn-verdict warn conn-page" role="note">
+      <b>{app}不会自动切换在家、在外</b>
+      <p>
+        {atHome
+          ? <>它一直用打开时的在家地址，出了门就连不上。在外面请用 <code className="mono">{stripProto(away)}</code> 打开。</>
+          : <>它一直用打开时的在外地址：在家也能用，但要绕外网，音质按在外的设置走。在家想听原文件，用 <code className="mono">{stripProto(home)}</code> 打开。</>}
+      </p>
+      <p>想一直自动切换：用安卓或 Windows 客户端；或者让家里路由器把在外的域名直接指向这台 NAS，在家在外都用同一个 https 网址打开。</p>
+      {typeof navigator !== 'undefined' && navigator.clipboard && (
+        <button type="button" className="link" onClick={copy}>{copied ? '已复制' : `复制${atHome ? '在外' : '在家'}地址`}</button>
+      )}
+    </div>
+  );
+}
+
 function deviceStatusLabel(st: NetworkDeviceStatus['status']) {
   if (st === 'ready') return { text: '已就绪', tone: 'ok' };
   if (st === 'need_update') return { text: '需要更新', tone: 'warn' };
@@ -296,7 +340,7 @@ export function ConnectionCard({ onLight }: { onLight?: (l: Light) => void }) {
                   <button type="button" className="conn-row conn-row-btn" onClick={openAwayWizard}>
                     <span className="conn-row-left">
                       <b>在外面也想听？</b>
-                      <small>填一个在外网址，出门自动切换并省流量</small>
+                      <small>填一个在外网址，安卓、Windows 客户端出门自动切换并省流量</small>
                     </span>
                     <span className="conn-row-right">›</span>
                   </button>
@@ -399,6 +443,8 @@ export function ConnectionCard({ onLight }: { onLight?: (l: Light) => void }) {
               })}
             </div>
           )}
+
+          <PageStays net={net} />
 
           {net.can_edit && net.away_in_use && (
             <div className="conn-banner">
@@ -581,8 +627,8 @@ export function ConnectionCard({ onLight }: { onLight?: (l: Light) => void }) {
                   <p>
                     {net?.away_stream_ok ? '' : '手机和电脑在外面可用；音箱取歌路径暂不可用。'}
                     {net?.can_transcode
-                      ? '在家听原文件，在外最高 320k，会自动切换。手机和电脑出门前，在家打开一次 TrackFerry 就能用。'
-                      : '会自动切换。现在转不了码，在外也放原文件，比较费流量。装带 ffmpeg 的镜像，或连接飞牛/Navidrome/Jellyfin/Emby 即可开启转码。'}
+                      ? '在家听原文件，在外最高 320k。安卓和 Windows 客户端会自动切换，出门前在家打开一次就能用；网页固定用打开时的网址，不会自己换。'
+                      : '安卓和 Windows 客户端会自动切换；网页固定用打开时的网址。现在转不了码，在外也放原文件，比较费流量。装带 ffmpeg 的镜像，或连接飞牛/Navidrome/Jellyfin/Emby 即可开启转码。'}
                   </p>
                 )}
 

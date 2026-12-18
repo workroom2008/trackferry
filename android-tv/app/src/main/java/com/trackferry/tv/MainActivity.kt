@@ -25,7 +25,7 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 
 class MainActivity : ComponentActivity() {
-    private enum class Page { Loading, Setup, Library, Player, Demo, Follow }
+    private enum class Page { Loading, Setup, Connection, Library, Player, Demo, Follow }
     private var page by mutableStateOf(Page.Loading)
     /** 跟随显示：这台电视不出声，跟着哪台设备显示歌词（#57）。 */
     private var following by mutableStateOf<FollowTarget?>(null)
@@ -36,6 +36,8 @@ class MainActivity : ComponentActivity() {
     private var browse = TvBrowseState()
     private var saved by mutableStateOf<TvLink?>(null)
     private var saveFailed by mutableStateOf(false)
+    /** Pairing through this address, from the connection page. */
+    private var pairAt by mutableStateOf<Server?>(null)
     private val credentials by lazy { TvCredentials(applicationContext) }
     private var connection: ListenableFuture<MediaController>? = null
     private var controller by mutableStateOf<MediaController?>(null)
@@ -52,20 +54,26 @@ class MainActivity : ComponentActivity() {
                 val player = controller
                 KeepAwakeWhilePlaying(player)
                 BackHandler(page == Page.Library || page == Page.Setup) {
-                    if (page == Page.Setup && nas != null) page = Page.Library
+                    if (page == Page.Setup && nas != null) page = Page.Connection
                     else leave()
                 }
+                BackHandler(page == Page.Connection) { page = Page.Library }
                 BackHandler(page == Page.Player || page == Page.Demo) { backFromPlayer() }
                 BackHandler(page == Page.Follow) { page = Page.Library }
                 when {
                     player == null && connectionFailed -> TvButton("重新连接播放器", onClick = ::connect)
                     player == null || page == Page.Loading -> Text("正在连接播放器…", color = Muted, fontSize = 20.sp)
-                    page == Page.Setup -> TvSetupScreen(::paired, { startDemo(player) }, saved, ::forget,
-                        onBack = if (nas != null) ({ page = Page.Library }) else null)
+                    // 已连上时这里是重新配对：走完整的配对流程
+                    page == Page.Setup -> TvSetupScreen(::paired, { startDemo(player) }, if (nas != null) null else saved, ::forget,
+                        onBack = if (nas != null) ({ pairAt = null; page = Page.Connection }) else null, start = pairAt)
+                    page == Page.Connection -> nas?.let { current ->
+                        TvConnectionScreen(current, onBack = { page = Page.Library }, repair = { pairAt = null; page = Page.Setup },
+                            repairAt = { pairAt = it; page = Page.Setup }, forget = ::forget)
+                    } ?: run { page = Page.Setup }
                     page == Page.Library -> nas?.let { current ->
                         TvLibraryScreen(current, browse, ::startNas, player,
                             { page = Page.Player },
-                            { page = Page.Setup }, ::forget, follow = { picking = true })
+                            { page = Page.Connection }, ::forget, follow = { picking = true })
                     }
                     page == Page.Follow -> {
                         val current = nas
@@ -157,8 +165,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun paired(new: TvLink) {
-        // 重新配对同一台服务器时，音质照旧
-        val link = saved?.takeIf { it.server.pin == new.server.pin }?.let { new.copy(homeKbps = it.homeKbps, awayKbps = it.awayKbps) } ?: new
+        // 重新配对同一台服务器时，音质照旧，另一条已经信任的线路也留着
+        pairAt = null
+        val link = saved?.takeIf { it.server.pin == new.server.pin }?.let { old ->
+            new.copy(homeKbps = old.homeKbps, awayKbps = old.awayKbps,
+                alternate = listOfNotNull(old.server, old.alternate).firstOrNull { it.web != new.server.web })
+        } ?: new
         lifecycleScope.launch {
             try {
                 withContext(Dispatchers.IO) { credentials.save(link) }

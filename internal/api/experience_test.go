@@ -102,7 +102,7 @@ func TestExperienceRoutesAndIdentity(t *testing.T) {
 	}
 	call("PUT", native, device, local, nil, 200)
 	for pattern, role := range server.RegisteredRoutes() {
-		if role == RoutePublic || role == RouteHA {
+		if role == RoutePublic || role == RouteHA || role == RoutePush {
 			continue
 		}
 		if localRoute(pattern) {
@@ -127,7 +127,7 @@ func TestExperienceRoutesAndIdentity(t *testing.T) {
 	}
 	call("GET", clientAPI+"/live?token="+device, "", "", nil, 403)
 	for _, pattern := range []string{"GET /api/status", "GET /api/users", "GET /api/config/export",
-		"GET /api/library/missing", "GET /api/intent", "POST /api/lists/playlist-writes", "GET /api/sources",
+		"GET /api/library/missing", "GET /api/intent", "GET /api/sources",
 		"GET /api/acquire", "POST " + clientAPI + "/update/server/check", "POST " + clientAPI + "/update/server/install"} {
 		if server.RegisteredRoutes()[pattern] == "" || localRoute(pattern) {
 			t.Fatal(pattern)

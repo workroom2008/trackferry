@@ -7,8 +7,8 @@
 | `TRACKFERRY_URL` | `public_base_url` | 空 | 音箱取歌地址的**初始值**。桌面网页会在地址为空时尝试填入当前访问地址，回环地址除外。手机显示服务器生效值，也可以手动填入当前访问地址。页面保存的设置优先 |
 | `TRACKFERRY_FEINIU_URL` | `feiniu_url` | 空 | 飞牛音乐自动查找时优先尝试的地址，例如 `https://192.168.1.10:8443` 或 `http://192.168.1.10:80`。也可以直接在页面填地址，连接成功后会记住 |
 | `TRACKFERRY_TAKEOVER` | `takeover_speakers` | 空 | 允许设为接管的音箱，名字的一部分，逗号分隔；`*` 为全部；空为一台都不允许 |
-| `TRACKFERRY_LISTEN` | `listen` | `:18561` | 监听地址与端口。只监听一个地址时写成 `192.168.1.10:18561` |
-| `TRACKFERRY_TV_LISTEN` | `tv_listen` | `:18562` | Android TV 独立 TLS 监听地址。设为 `off` 停用 TV 连接和局域网广播 |
+| `TRACKFERRY_LISTEN` | `listen` | `:18561` | 监听地址与端口。只监听一个地址时写成 `192.168.1.10:18561`；`0.0.0.0:18561` 只监听 IPv4，`:18561` 和 `[::]:18561` IPv4、IPv6 都监听。NAS 有公网 IPv6、又没在路由器上挡住外来连接时，用 `0.0.0.0` |
+| `TRACKFERRY_TV_LISTEN` | `tv_listen` | `:18562` | Android TV 独立 TLS 监听地址，IPv4/IPv6 规则同上。设为 `off` 停用 TV 连接和局域网广播 |
 | `TRACKFERRY_CAST` | `cast` | `on` | 投放到局域网里的 DLNA 和 Chromecast 设备。设为 `off` 不再搜索、也不驱动已打开的设备 |
 | `TRACKFERRY_FFMPEG` | `ffmpeg` | 空 | “无损转 MP3”转音乐文件夹里的歌用的 ffmpeg（飞牛音乐、Navidrome、Jellyfin、Emby 的歌由服务器自己转，不用它）。空着时用 PATH 里的；默认镜像里没有，见下面“无损转 MP3” |
 | `TRACKFERRY_HOLIDAY_URL` | `holiday_url` | 空 | 音乐闹钟“法定工作日 / 休息日”用的放假安排，平时依次从 jsDelivr 两个节点和 GitHub 拉开源项目 holiday-cn 的数据，缓存在 `data/holidays`，每 12 小时查一次，没拉成 1 小时后重试。这些都连不上时填一个 GitHub 加速地址或自己放的静态文件，`{year}` 换成年份，排在最前面试。一直拿不到某年数据时，那年先按普通周一到周五 / 周末响 |

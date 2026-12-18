@@ -103,7 +103,7 @@ export function Funding({ crew }: { crew: ReactNode }) {
       <div className="fund-head">
         <span className="fund-kicker">下一程 · 原生客户端</span>
         <h3>安卓和 Windows 已经上船，<br />下一站：iOS 与 Mac。</h3>
-        <p>第一档攒满了，谢谢每一位同路人。安卓和 Windows 原生端已经做出来，正在公测；iOS 和 Mac 接着按赞赏开工，攒到就开。</p>
+        <p>第一档攒满了，谢谢每一位同路人。安卓和 Windows 原生端已经做出来，可以用了；iOS 和 Mac 接着按赞赏开工，攒到就开。</p>
       </div>
 
       <div className="fund-sum">

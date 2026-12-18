@@ -545,7 +545,15 @@ func (s *Server) listManagersSet(w http.ResponseWriter, r *http.Request) {
 			validIDs = append(validIDs, u.ID)
 		}
 	}
-	if err := s.Store.SetListManagers(r.Context(), listID, validIDs); err != nil {
+	// Kept under the canonical ID only, so the playlist has one set of managers in every view.
+	aliases := s.listAliases(r.Context(), listID)
+	for _, id := range aliases[1:] {
+		if err := s.Store.DeleteListManagers(r.Context(), id); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+	}
+	if err := s.Store.SetListManagers(r.Context(), aliases[0], validIDs); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}

@@ -156,8 +156,9 @@ class ClientApiServiceTest {
         val api = ClientApiService()
         assertEquals(
             "https://music.example.com/api/client/v1/stream/42?quality=320",
-            api.streamUrl("https://music.example.com/", "42", "320", "abc"),
+            api.streamUrl("https://music.example.com/", "42", "320"),
         )
+        assertEquals("", api.coverUrl("https://music.example.com", "null"))
         assertEquals(
             "https://music.example.com/api/client/v1/cover/cov9?size=600",
             api.coverUrl("https://music.example.com", "cov9", 600, "abc"),
@@ -166,6 +167,30 @@ class ClientApiServiceTest {
             "https://music.example.com/api/client/v1/live?token=abc",
             api.liveEventsUrl("https://music.example.com", "abc"),
         )
+    }
+
+    @Test
+    fun onlineSongsCarryTitleSoTheServerCanFindAnotherCopy() {
+        val api = ClientApiService()
+        assertEquals(
+            "https://music.example.com/api/client/v1/stream/online%3Anetease%3A101?quality=original&title=%E6%99%9A%E9%A3%8E&artist=A+B",
+            api.streamUrl("https://music.example.com", "online:netease:101", "original", "晚风", "A B"),
+        )
+        assertEquals(
+            "https://music.example.com/api/client/v1/download/online%3Anetease%3A101?quality=320&title=%E6%99%9A%E9%A3%8E",
+            api.downloadUrl("https://music.example.com", "online:netease:101", "320", "晚风"),
+        )
+        // 曲库歌不带
+        assertEquals(
+            "https://music.example.com/api/client/v1/stream/42?quality=320",
+            api.streamUrl("https://music.example.com", "42", "320", "晚风", "某人"),
+        )
+        val parsed = ClientApiService.parseTrackObject(
+            org.json.JSONObject("""{"online":"netease:101","title":"晚风","artist":"某人","cover":null}"""),
+            "https://music.example.com", "", "original",
+        )
+        assertTrue(parsed.streamUrl!!.contains("&title=%E6%99%9A%E9%A3%8E&artist=%E6%9F%90%E4%BA%BA"))
+        assertEquals(null, parsed.coverUrl)
     }
 
     @Test

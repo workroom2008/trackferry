@@ -65,8 +65,10 @@ public sealed partial class ConsoleHubPage : Page
             SelectTab("settings");
             return;
         }
+        if (SubPageHost.Visibility == Visibility.Visible) TrackFerry.CoreBridge.Diagnostics.DiagLog.I("页面", "回到更多");
         MoreIndexView.Visibility = Visibility.Visible;
         SubPageHost.Visibility = Visibility.Collapsed;
+        AnnounceOrb.Active = true;
         _ = RefreshSummariesAsync();
     }
 
@@ -90,6 +92,7 @@ public sealed partial class ConsoleHubPage : Page
         HubFrame.BackStack.Clear();
         MoreIndexView.Visibility = Visibility.Collapsed;
         SubPageHost.Visibility = Visibility.Visible;
+        AnnounceOrb.Active = false;
     }
 
     private void OnHubNavigated(object sender, NavigationEventArgs e)
@@ -107,6 +110,8 @@ public sealed partial class ConsoleHubPage : Page
             SelectTab(tab);
         }
     }
+
+    private void OnAnnounceClick(object sender, RoutedEventArgs e) => _services.MainWindow?.OpenAnnouncePanel();
 
     private void OnBackClick(object sender, RoutedEventArgs e)
     {

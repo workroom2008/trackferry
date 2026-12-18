@@ -9,6 +9,26 @@
       {
         "type": "tips",
         "helpText": "🔌 <b>端口固定，不用填</b><br>网页 <b>18561</b>　｜　电视 <b>18562</b><br>⚠️ 被占着时（多半是以前用 Docker 装的 TrackFerry），启动会直接说是哪个端口，先停掉它再启动。"
+      },
+      {
+        "type": "tips",
+        "helpText": "🌐 <b>IPv6 访问（默认关）</b><br>关着时只在 IPv4 上监听 18561 和 18562，家里照常用。<br>⚠️ 打开后这两个端口也在 IPv6 上监听。飞牛通常有公网 IPv6 地址，光猫或路由器不拦的话，<b>互联网上任何人都能直接访问到 TrackFerry 的登录页和电视接口</b>，会被扫描、被暴力猜密码。<br>✅ 只有确实要用 IPv6 访问、并且已在路由器防火墙里挡住外来连接（或只想让家里设备用 IPv6）时再打开。出门访问请优先用带 https 的反向代理。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_ipv6",
+        "label": "IPv6 访问",
+        "initValue": "false",
+        "options": [
+          {
+            "label": "🔒 关闭，只用 IPv4（推荐）",
+            "value": "false"
+          },
+          {
+            "label": "🌐 打开，我已了解上面的风险",
+            "value": "true"
+          }
+        ]
       }
     ]
   },

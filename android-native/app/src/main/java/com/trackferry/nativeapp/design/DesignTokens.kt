@@ -266,6 +266,13 @@ object DesignTokens {
         val updateGateFishDp = 72.dp
         val updateBadgeDp = 56.dp
         val updateBadgeFishDp = 38.dp
+        val auroraButtonDp = 104.dp
+        val auroraPanelDp = 120.dp
+        val announcePullDp = 76.dp
+        val announceTileDp = 104.dp
+        val announceTileLowDp = 82.dp
+        val announceRowDp = 60.dp
+        val announceListDp = 246.dp
     }
 
     object Glass {

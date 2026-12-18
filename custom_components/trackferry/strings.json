@@ -17,7 +17,14 @@
       },
       "links": {
         "title": "Match your speakers",
-        "description": "These are the TrackFerry speakers. Choose the same speaker already in Home Assistant for each; recognised ones are filled in. Its entities then join that device instead of adding another one. Leave a field empty to keep a separate device."
+        "description": "Choose the same speaker already in Home Assistant for each; recognised ones are filled in. Its TrackFerry entities then join that device, so look for them on its page: it is not listed again as a new device. Leave a field empty to get a separate device; a speaker you do not want is cleared on the page before this one."
+      },
+      "speakers": {
+        "title": "Choose your speakers",
+        "description": "Clear the speakers you do not want in Home Assistant. They get no device and no entities. You can change this later under Configure.",
+        "data": {
+          "speakers": "Speakers to add"
+        }
       }
     },
     "error": {
@@ -26,7 +33,8 @@
       "not_enabled": "Home Assistant is not enabled in TrackFerry",
       "unsupported": "This TrackFerry schema is not supported",
       "cannot_connect": "Could not reach TrackFerry",
-      "repeated": "The same speaker is chosen twice"
+      "repeated": "The same speaker is chosen twice",
+      "none_wanted": "Choose at least one speaker"
     },
     "abort": {
       "already_configured": "Already configured",
@@ -36,15 +44,23 @@
   "options": {
     "step": {
       "init": {
+        "title": "Choose your speakers",
+        "description": "Clear the speakers you do not want in Home Assistant. They get no device and no entities. You can change this later under Configure.",
+        "data": {
+          "speakers": "Speakers to add"
+        }
+      },
+      "links": {
         "title": "Match your speakers",
-        "description": "These are the TrackFerry speakers. Choose the same speaker already in Home Assistant for each; recognised ones are filled in. Its entities then join that device instead of adding another one. Leave a field empty to keep a separate device."
+        "description": "Choose the same speaker already in Home Assistant for each; recognised ones are filled in. Its TrackFerry entities then join that device, so look for them on its page: it is not listed again as a new device. Leave a field empty to get a separate device; a speaker you do not want is cleared on the page before this one."
       }
     },
     "abort": {
       "not_loaded": "TrackFerry is not connected yet"
     },
     "error": {
-      "repeated": "The same speaker is chosen twice"
+      "repeated": "The same speaker is chosen twice",
+      "none_wanted": "Choose at least one speaker"
     }
   },
   "entity": {
@@ -56,6 +72,11 @@
     "media_player": {
       "player": {
         "name": "Music"
+      }
+    },
+    "notify": {
+      "say": {
+        "name": "Say"
       }
     }
   }

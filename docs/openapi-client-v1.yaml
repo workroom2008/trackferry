@@ -45,6 +45,33 @@ components:
       description: 安卓用 universal，Windows 用 x64。
       schema: { type: string, enum: [universal, x64] }
   schemas:
+    AnnounceSpeaker:
+      type: object
+      required: [id, name, hardware, playing, stereo]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        hardware: { type: string }
+        playing: { type: boolean, description: 正在放 TrackFerry 的歌，传声后会接着放 }
+        stereo: { type: boolean, description: 立体声组合 }
+    AnnounceJob:
+      type: object
+      required: [id, done, length_ms, targets]
+      properties:
+        id: { type: string }
+        done: { type: boolean }
+        length_ms: { type: integer, description: 含提示音和首尾静音 }
+        targets:
+          type: array
+          items:
+            type: object
+            required: [device_id, name, state, resumed]
+            properties:
+              device_id: { type: string }
+              name: { type: string }
+              state: { type: string, enum: [waiting, playing, done, failed, cancelled] }
+              detail: { type: string, description: 没播成的原因或需要留意的事 }
+              resumed: { type: boolean, description: 原来的歌接着放了 }
     ClientUpdateAsset:
       type: object
       required: [version, phase]
@@ -1732,6 +1759,167 @@ paths:
           description: 设备离线、队列已变化或未确认
         '400':
           description: 参数无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/client/v1/announce:
+    get:
+      summary: 列出能传声的音箱
+      tags: [Outputs]
+      description: 已配对的立体声组合只列一项。服务器支持传声时，ping 的 capabilities.announce 为 true。
+      security:
+        - DeviceBearer: []
+      responses:
+        '200':
+          description: 能传声的音箱
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [speakers, max_seconds, unavailable]
+                properties:
+                  speakers:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AnnounceSpeaker'
+                  max_seconds:
+                    type: integer
+                    description: 一次最多录多少秒
+                  unavailable:
+                    type: string
+                    description: 现在不能传声的原因，空字符串表示可以
+        '403':
+          description: 纯听模式不能传声，错误码 local_only
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      summary: 把一段录音播到选中的音箱
+      tags: [Outputs]
+      description: |
+        请求体是 WAV（16 位 PCM 或 32 位浮点，单声道或双声道，8–96 kHz），最长 60 秒、12 MB。
+        服务器统一响度、加提示音，再同时推给各台音箱。正在放的歌会暂停，播完从原处接着放。
+      security:
+        - DeviceBearer: []
+      parameters:
+        - name: device
+          in: query
+          required: true
+          description: 音箱 ID，可以重复传多个
+          schema:
+            type: array
+            items:
+              type: string
+          style: form
+          explode: true
+        - name: volume
+          in: query
+          description: 只用于这段录音的音量，0 或不传则用音箱当前音量
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 100
+        - name: chime
+          in: query
+          description: 传 0 则不加提示音
+          schema:
+            type: string
+            enum: ['0', '1']
+            default: '1'
+      requestBody:
+        required: true
+        content:
+          audio/wav:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '202':
+          description: 已开始，用返回的 id 查每台音箱的进展
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnnounceJob'
+        '400':
+          description: 没选音箱、录音太短、没录到声音或格式不对
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 纯听模式不能传声，错误码 local_only
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: 没有关联小米账号、音箱没有接入或没填取歌地址
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: 录音超过 60 秒
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 同时传声的太多
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/client/v1/announce/{id}:
+    get:
+      summary: 查看一次传声的进展
+      tags: [Outputs]
+      description: 只能查自己发出的，结束后约保留 10 分钟。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - DeviceBearer: []
+      responses:
+        '200':
+          description: 各台音箱的进展
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnnounceJob'
+        '404':
+          description: 没有这次传声的记录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      summary: 停掉一次传声
+      tags: [Outputs]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - DeviceBearer: []
+      responses:
+        '200':
+          description: 已要求停止，返回停止前的进展
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnnounceJob'
+        '404':
+          description: 没有这次传声的记录
           content:
             application/json:
               schema:

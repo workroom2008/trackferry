@@ -266,3 +266,41 @@ func TestReplayIsHeldUntilReleased(t *testing.T) {
 		t.Fatal("bytes written after the speaker moved on")
 	}
 }
+
+func TestASpeakerStillOnAClipOnceItIsOverIsToldOnce(t *testing.T) {
+	s := New("http://nas", t.TempDir())
+	h, err := s.Speech(chime(), "wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := strings.TrimPrefix(h.URL, "http://nas")
+	get := func() int {
+		res := httptest.NewRecorder()
+		s.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))
+		return res.Code
+	}
+	told := make(chan struct{}, 4)
+	h.AfterOver(func() { told <- struct{}{} })
+	if get() != http.StatusOK {
+		t.Fatal("the clip itself")
+	}
+	select {
+	case <-told:
+		t.Fatal("told while the clip was still on")
+	case <-time.After(50 * time.Millisecond):
+	}
+	h.SilenceSpeech()
+	if get() != http.StatusOK || get() != http.StatusOK {
+		t.Fatal("silence")
+	}
+	select {
+	case <-told:
+	case <-time.After(time.Second):
+		t.Fatal("not told of a speaker still on it")
+	}
+	select {
+	case <-told:
+		t.Fatal("told twice in a row")
+	case <-time.After(50 * time.Millisecond):
+	}
+}

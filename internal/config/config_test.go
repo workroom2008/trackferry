@@ -1,10 +1,13 @@
 package config
 
 import (
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func write(t *testing.T, body string) string {
@@ -104,5 +107,34 @@ func TestHolidayURLNeedsYearPlaceholder(t *testing.T) {
 		if got := err == nil || !strings.Contains(err.Error(), "HOLIDAY_URL"); got != ok {
 			t.Errorf("holiday_url %q: err = %v", url, err)
 		}
+	}
+}
+
+func TestListenNetwork(t *testing.T) {
+	for addr, want := range map[string]string{
+		"0.0.0.0:18561": "tcp4",
+		"[::]:18561":    "tcp",
+		":18561":        "tcp",
+		"127.0.0.1:80":  "tcp",
+		"bad":           "tcp",
+	} {
+		if got := ListenNetwork(addr); got != want {
+			t.Errorf("ListenNetwork(%q) = %q, want %q", addr, got, want)
+		}
+	}
+}
+
+// 0.0.0.0 must not answer on IPv6: that is what kept a NAS's ports open to the internet.
+func TestListenIPv4OnlyHasNoIPv6(t *testing.T) {
+	ln, err := net.Listen(ListenNetwork("0.0.0.0:0"), "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	c, err := net.DialTimeout("tcp6", net.JoinHostPort("::1", strconv.Itoa(port)), time.Second)
+	if err == nil {
+		c.Close()
+		t.Fatal("0.0.0.0 also accepted on IPv6")
 	}
 }

@@ -96,15 +96,6 @@ public sealed partial class MainWindow
         var headText = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         var kicker = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         kicker.Children.Add(new TextBlock { Text = "新版到港", FontSize = 12.5, Foreground = new SolidColorBrush(palette.Ink3), VerticalAlignment = VerticalAlignment.Center });
-        kicker.Children.Add(new Border
-        {
-            CornerRadius = new CornerRadius(5),
-            Padding = new Thickness(6, 0, 6, 1),
-            BorderBrush = new SolidColorBrush(palette.Stone),
-            BorderThickness = new Thickness(1),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock { Text = "BETA", FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.Bold, CharacterSpacing = 80, Foreground = new SolidColorBrush(palette.Stone) },
-        });
         headText.Children.Add(kicker);
         var version = new TextBlock { FontSize = 24, FontWeight = Microsoft.UI.Text.FontWeights.Bold, CharacterSpacing = -10, Foreground = new SolidColorBrush(palette.Ink) };
         var size = new TextBlock { FontSize = 12.5, Foreground = new SolidColorBrush(palette.Ink3) };
@@ -142,7 +133,7 @@ public sealed partial class MainWindow
         root.Children.Add(progressBox);
         root.Children.Add(new TextBlock
         {
-            Text = "原生客户端还在公测，可能有不稳定的地方。更新会自动保存播放队列，装好后接着放。",
+            Text = "更新会自动保存播放队列，装好后接着放。",
             FontSize = 11.5,
             LineHeight = 18,
             TextWrapping = TextWrapping.Wrap,

@@ -825,29 +825,8 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		}
 	}
 	// 和网页送歌一样记下是哪首：切换输出、电视跟随、接着放都要从这里读，语音点的歌缺了它就当成不是我们的。
-	song := &store.Song{TrackID: rt.TrackID, Title: rt.Title, Artist: rt.Artist, Album: rt.Album, Cover: rt.Cover, DurationMS: rt.DurationMS, List: rt.List, Online: onlineKey(rt), Source: onlineSource(rt), Origin: rt.Origin, MP3: t.MP3}
-	req := Request{DeviceID: c.DeviceID, Hardware: hardware, Kind: "command", CommandID: c.ID, UpstreamMS: c.UpstreamMS, Track: t, StartAt: offset, Trace: tr, Answer: utf8.RuneCountInString(c.Answer), Song: song, PlaybackEvent: d.playbackEvents(c.DeviceID, rt, rt.List)}
-	if ids := rt.Queue(); len(ids) > 0 && d.Next != nil {
-		q := &queue{dev: c.DeviceID, hardware: hardware, list: rt.List, ids: ids, order: rt.Order(), playlistID: rt.PlaylistID, sessionMS: time.Now().UnixMilli()}
-		if rt.Ordered {
-			q.mode = ModeOrder
-		}
-		for id, o := range rt.Outside() {
-			if q.outside == nil {
-				q.outside = map[int64]Item{}
-			}
-			q.outside[id] = Item{Online: o.Key, Title: o.Title, Artist: o.Artist}
-		}
-		if at := slices.Index(q.order, ids[0]); at >= 0 && (rt.Ordered || d.PlayMode(bg, c.DeviceID) == ModeLoop) {
-			q.ids, q.pos = slices.Clone(q.order), at
-		}
-		req.Progress = d.progressOf(q, rt)
-		req.Ended = d.follow(q)
-	} else if more := rt.Ahead(); len(more) > 0 && d.Next != nil && d.Online != nil {
-		req.Ended = d.follow(onlineQueue(c.DeviceID, hardware, rt, more))
-	} else {
-		req.Ended = d.After(c.DeviceID, hardware, rt.TrackID, rt, false)
-	}
+	req := Request{DeviceID: c.DeviceID, Hardware: hardware, Kind: "command", CommandID: c.ID, UpstreamMS: c.UpstreamMS, Track: t, StartAt: offset, Trace: tr, Answer: utf8.RuneCountInString(c.Answer), Song: songOf(rt, t), PlaybackEvent: d.playbackEvents(c.DeviceID, rt, rt.List)}
+	d.goesOn(&req, rt, false)
 	if _, err := d.Engine.Start(ctx, req); err != nil {
 		d.Drop(c.DeviceID)
 		d.Log.Warn("接管　没有开始", "原因", err)
@@ -878,4 +857,34 @@ func (d *Dispatcher) playbackEvents(dev string, rt *routing.Route, list string) 
 		return nil
 	}
 	return func(event PlaybackEvent) { d.PlaybackEvent(dev, rt, list, event) }
+}
+
+// PlayLink plays remote audio that is no song of the library or a platform. Nothing follows it.
+func (d *Dispatcher) PlayLink(ctx context.Context, dev store.Device, title string, h *stream.Handle) (store.TakeoverRun, error) {
+	tr := d.Live.Begin(live.Flow{Kind: "push", DeviceID: dev.DeviceID, Device: d.name(dev.DeviceID), Said: title})
+	Follow(h, tr)
+	h.HoldReplays()
+	t := Track{URL: h.URL, Label: title, Fetched: h.Fetched(), Restarted: h.Restarted(), Release: h.Release,
+		Length: h.Duration, Lost: h.Lost, Resume: d.resumerFor(dev.DeviceID, h, tr), Seekable: h.Seekable(), Endless: h.Duration <= 0}
+	if srv, ok := d.Streams.(*stream.Server); ok {
+		ApplyTrackRoute(&t, h, dev, srv)
+	}
+	unlock := d.lockStart(dev.DeviceID)
+	defer unlock()
+	if err := ctx.Err(); err != nil {
+		tr.Done("有了更新的播放请求")
+		return store.TakeoverRun{}, err
+	}
+	d.Halt(dev.DeviceID)
+	run, err := d.Engine.Start(ctx, Request{DeviceID: dev.DeviceID, Hardware: dev.Hardware, Kind: "push", Track: t, Trace: tr,
+		Song: &store.Song{Title: title, DurationMS: h.Duration.Milliseconds()}})
+	if err != nil {
+		tr.Done("没能开始")
+		return run, err
+	}
+	// What plays now is no song of the lists: "收藏这首" must not reach the one before it.
+	d.mu.Lock()
+	delete(d.last, dev.DeviceID)
+	d.mu.Unlock()
+	return run, err
 }

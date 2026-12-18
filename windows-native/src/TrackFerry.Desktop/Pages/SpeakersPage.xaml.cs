@@ -1,3 +1,4 @@
+using TrackFerry.Desktop.Controls;
 using System.Text.Json;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
@@ -143,7 +144,6 @@ public sealed partial class SpeakersPage : Page
     {
         _activeAiSection = sec;
         var p = _services.ThemeManager.CurrentPalette;
-        AiSectionWell.Background = Segmented.WellBrush(p);
         var map = new (Button Btn, string Key, UIElement Panel)[]
         {
             (AiSecModelBtn, "model", AiModelPanel),
@@ -156,75 +156,137 @@ public sealed partial class SpeakersPage : Page
         foreach (var item in map)
         {
             var on = item.Key == sec;
-            Segmented.StyleSegment(item.Btn, on, p, 13);
+            StyleAiNav(item.Btn, on, p);
             item.Panel.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         }
+    }
+
+    // 左栏分区：整行宽、左对齐，选中用强调色实底（同分段控件的选中色）
+    private static void StyleAiNav(Button btn, bool active, Design.TrackFerryPalette p)
+    {
+        Segmented.StyleSegment(btn, active, p, 13.5);
+        btn.HorizontalAlignment = HorizontalAlignment.Stretch;
+        btn.HorizontalContentAlignment = HorizontalAlignment.Left;
+        btn.MinHeight = 40;
+        btn.CornerRadius = new CornerRadius(8);
+        btn.Padding = new Thickness(12, 0, 12, 0);
+    }
+
+    private int _aiPickColumns = 5;
+
+    private void OnAiTriggerChanged(object sender, TextChangedEventArgs e)
+        => AiCuePhraseRun.Text = string.IsNullOrWhiteSpace(AiTriggerBox.Text) ? "进入 AI 模式" : AiTriggerBox.Text.Trim();
+
+    // 宽度变了按列数重排：同网页 .ai-picks 的 5 / 3 / 2 列
+    private void OnAiPicksSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var cols = e.NewSize.Width >= 640 ? 5 : e.NewSize.Width >= 400 ? 3 : 2;
+        if (cols == _aiPickColumns) return;
+        _aiPickColumns = cols;
+        BuildAiPresetButtons();
+    }
+
+    // 均分列的选项格：每格一样宽，图标在前
+    private static void FillPicks(Grid grid, int columns, IReadOnlyList<Button> buttons)
+    {
+        grid.Children.Clear();
+        grid.ColumnDefinitions.Clear();
+        grid.RowDefinitions.Clear();
+        for (var c = 0; c < columns; c++) grid.ColumnDefinitions.Add(new ColumnDefinition());
+        for (var r = 0; r < (buttons.Count + columns - 1) / columns; r++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        for (var i = 0; i < buttons.Count; i++)
+        {
+            Grid.SetRow(buttons[i], i / columns);
+            Grid.SetColumn(buttons[i], i % columns);
+            grid.Children.Add(buttons[i]);
+        }
+    }
+
+    private static Button AiPick(string id, string title, bool active, Design.TrackFerryPalette p, bool logo = true)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        if (logo)
+        {
+            var icon = id == "xiaoai" ? BrandAssets.SourceIcon("xiaoai") : BrandAssets.Load($"ai/{id}.svg");
+            var tile = new Border
+            {
+                Width = 24, Height = 24, CornerRadius = new CornerRadius(6),
+                Background = new SolidColorBrush(Color.FromArgb(255, 0xE7, 0xEF, 0xF0)),
+            };
+            if (icon is not null) tile.Child = new Image { Source = icon, Width = 18, Height = 18, Stretch = Stretch.Uniform };
+            else tile.Child = new TextBlock
+            {
+                Text = title[..1], FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                Foreground = new SolidColorBrush(Color.FromArgb(255, 0x2F, 0x5F, 0x66)),
+            };
+            row.Children.Add(tile);
+        }
+        row.Children.Add(new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+        var btn = new Button { Content = row };
+        Segmented.StyleChip(btn, active, p);
+        btn.FontSize = 13;
+        btn.MinHeight = 42;
+        btn.CornerRadius = new CornerRadius(8);
+        btn.Padding = new Thickness(9, 5, 9, 5);
+        btn.HorizontalAlignment = HorizontalAlignment.Stretch;
+        btn.HorizontalContentAlignment = HorizontalAlignment.Left;
+        return btn;
     }
 
     private void BuildAiPresetButtons()
     {
         var p = _services.ThemeManager.CurrentPalette;
+        AiProviderPresetsWrap.SizeChanged -= OnAiPicksSizeChanged;
+        AiProviderPresetsWrap.SizeChanged += OnAiPicksSizeChanged;
 
-        AiProviderPresetsWrap.Children.Clear();
-        for (var i = 0; i < ModelPresets.Length; i += 5)
+        var models = new List<Button>();
+        foreach (var preset in ModelPresets)
         {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            for (var j = i; j < Math.Min(i + 5, ModelPresets.Length); j++)
+            var btn = AiPick(preset.Id, preset.Title, preset.Id == _selectedModelPresetId, p);
+            btn.Click += (_, _) =>
             {
-                var preset = ModelPresets[j];
-                var active = preset.Id == _selectedModelPresetId;
-                var btn = new Button { Content = preset.Title };
-                Segmented.StyleChip(btn, active, p);
-                btn.Click += (_, _) =>
-                {
-                    _selectedModelPresetId = preset.Id;
-                    AiBaseUrlBox.Text = preset.Url;
-                    SelectComboByTag(AiProtocolCombo, preset.Protocol);
-                    BuildAiPresetButtons();
-                };
-                row.Children.Add(btn);
-            }
-            AiProviderPresetsWrap.Children.Add(row);
+                _selectedModelPresetId = preset.Id;
+                AiBaseUrlBox.Text = preset.Url;
+                SelectComboByTag(AiProtocolCombo, preset.Protocol);
+                BuildAiPresetButtons();
+            };
+            models.Add(btn);
         }
+        FillPicks(AiProviderPresetsWrap, _aiPickColumns, models);
 
-        AiPromptPresetsRow.Children.Clear();
+        var prompts = new List<Button>();
         foreach (var pp in PromptPresets)
         {
-            var btn = new Button { Content = pp.Name };
-            Segmented.StyleChip(btn, false, p);
+            var btn = AiPick("", pp.Name, AiIdentityBox.Text == pp.Identity && AiPromptBox.Text == pp.Prompt, p, logo: false);
             btn.Click += (_, _) =>
             {
                 AiIdentityBox.Text = pp.Identity;
                 AiPromptBox.Text = pp.Prompt;
                 SpeakerFeedbackText.Text = $"已填入「{pp.Name}」";
+                BuildAiPresetButtons();
             };
-            AiPromptPresetsRow.Children.Add(btn);
+            prompts.Add(btn);
         }
+        FillPicks(AiPromptPresetsRow, Math.Min(_aiPickColumns, 4), prompts);
 
-        AiVoicePresetsWrap.Children.Clear();
-        for (var i = 0; i < VoicePresets.Length; i += 4)
+        var voices = new List<Button>();
+        foreach (var vp in VoicePresets)
         {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            for (var j = i; j < Math.Min(i + 4, VoicePresets.Length); j++)
+            var btn = AiPick(vp.Id, vp.Title, vp.Id == _selectedVoicePresetId, p);
+            btn.Click += (_, _) =>
             {
-                var vp = VoicePresets[j];
-                var active = vp.Id == _selectedVoicePresetId;
-                var btn = new Button { Content = vp.Title };
-                Segmented.StyleChip(btn, active, p);
-                btn.Click += (_, _) =>
-                {
-                    _selectedVoicePresetId = vp.Id;
-                    _selectedSpeechKind = vp.Kind;
-                    AiVoiceUrlBox.Text = vp.Url;
-                    AiVoiceModelBox.Text = vp.Model;
-                    AiVoiceNameBox.Text = vp.Voice;
-                    AiVoiceExternalPanel.Visibility = vp.Kind == "xiaoai" ? Visibility.Collapsed : Visibility.Visible;
-                    BuildAiPresetButtons();
-                };
-                row.Children.Add(btn);
-            }
-            AiVoicePresetsWrap.Children.Add(row);
+                _selectedVoicePresetId = vp.Id;
+                _selectedSpeechKind = vp.Kind;
+                AiVoiceUrlBox.Text = vp.Url;
+                AiVoiceModelBox.Text = vp.Model;
+                AiVoiceNameBox.Text = vp.Voice;
+                AiVoiceExternalPanel.Visibility = vp.Kind == "xiaoai" ? Visibility.Collapsed : Visibility.Visible;
+                BuildAiPresetButtons();
+            };
+            voices.Add(btn);
         }
+        FillPicks(AiVoicePresetsWrap, _aiPickColumns, voices);
     }
 
     private void RenderSpeakers()
@@ -553,6 +615,7 @@ public sealed partial class SpeakersPage : Page
                 {
                     var confirm = new ContentDialog
                     {
+                        RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
                         Title = $"删除闹钟「{alarm.Name}」？",
                         Content = "删除后该音乐闹钟将不再触发，此操作无法撤销。",
                         PrimaryButtonText = "确认删除",
@@ -715,6 +778,7 @@ public sealed partial class SpeakersPage : Page
                     var detail = await _services.ApiClient.GetAiTurnDetailAsync(cur.Id);
                     var dlg = new ContentDialog
                     {
+                        RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
                         Title = $"AI 对话详情（{cur.DeviceName}）",
                         Content = new ScrollViewer
                         {

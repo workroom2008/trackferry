@@ -170,6 +170,20 @@ func (m *Manager) all(ctx context.Context, path string, q url.Values) ([]Song, e
 	}
 }
 
+// DeletePlaylist deletes a playlist in 飞牛音乐; its songs stay in the library.
+func (m *Manager) DeletePlaylist(ctx context.Context, guid string) error {
+	c, err := m.client()
+	if err != nil {
+		return err
+	}
+	err = c.call(ctx, http.MethodPost, "/playlist/delete", nil, map[string]string{"guid": guid}, nil)
+	var refused *APIError
+	if !errors.As(err, &refused) {
+		m.note(c, err)
+	}
+	return err
+}
+
 // PutInPlaylist adds a song to a playlist, or takes it out. changed is false when it was
 // that way already.
 func (m *Manager) PutInPlaylist(ctx context.Context, playlist, guid string, on bool) (changed bool, err error) {

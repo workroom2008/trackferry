@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import type { Command, Device, LayerName, ObserverStatus, Route, TakeoverRun } from '../api';
 import { api, ApiError } from '../api';
 import { useSession } from '../session';
+import { homeReady } from '../permissions';
 import { localPlayer } from '../experience';
 import { DesktopList, HistoryButton, RandomButton, SourceChip, TimerButton } from '../local-player/PlayerTools';
 import { Cover } from '../components/Cover';
@@ -155,10 +156,14 @@ function again(r?: Route | null): Playback | null {
 export function Home({ devices, navigate, onRelink }: HomeProps) {
   const listen = localPlayer();
   const water = useWater();
-  const [obs, setObs] = useState<ObserverStatus | null>(listen ? null : known?.obs ?? null);
-  const [cmds, setCmds] = useState<Command[] | null>(listen ? [] : known?.cmds ?? null);
-  const [runs, setRuns] = useState<TakeoverRun[]>(listen ? [] : known?.runs ?? []);
-  const [more, setMore] = useState(listen ? false : known?.more ?? false);
+  const { canSettings } = useSession();
+  // What the administrator last saw is kept for the administrator only: a family member who
+  // signs in later in the same tab must not see it, not even for a moment.
+  const seed = listen || !canSettings ? null : known;
+  const [obs, setObs] = useState<ObserverStatus | null>(seed?.obs ?? null);
+  const [cmds, setCmds] = useState<Command[] | null>(listen ? [] : seed?.cmds ?? null);
+  const [runs, setRuns] = useState<TakeoverRun[]>(seed?.runs ?? []);
+  const [more, setMore] = useState(seed?.more ?? false);
   const [activeSources, setActiveSources] = useState<LayerName[] | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [card, setCard] = useState<Scene | null>(null);
@@ -192,14 +197,20 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
   const log = useRef<HTMLDivElement>(null);
   const raft = useRef<HTMLDivElement>(null);
 
-  const { canSettings } = useSession();
   // 定时刷新和播放引起的刷新会叠在一起；只用最后发出的那次，先发后到的丢掉。
   const asked = useRef(0);
   useEffect(() => { asked.current = 0; return () => { asked.current = -1; }; }, []);
   const refresh = useCallback(async () => {
     if (asked.current < 0) return;
     if (!canSettings) {
-      setCmds((cur) => cur ?? []);
+      // 同一个标签页里先登过管理员：别把留下的听歌状态和记录给家人看。
+      known = null;
+      ++asked.current; // an answer still on its way was asked for the administrator
+      setObs(null);
+      setCmds([]);
+      setRuns([]);
+      setMore(false);
+      setCard(null);
       return;
     }
     const mine = ++asked.current;
@@ -268,7 +279,7 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
 
   const native = !scene?.route || scene.route.decision === 'native';
   const pic = native ? fishPicture : playingPicture(scene.route!, 1024);
-  const ready = listen || !!tv || !!obs && !!cmds;
+  const ready = homeReady({ listen, tv: !!tv, canSettings, observer: !!obs, commands: !!cmds });
   useEffect(() => { if (ready) water?.show(pic); }, [water, pic.src, ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onlineKey = native ? undefined : isHere ? hereSong(h)?.online : tv ? tvTrack?.online || playback?.current.online : scene?.run?.song?.online;

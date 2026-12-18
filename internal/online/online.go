@@ -1057,6 +1057,7 @@ func (s *Service) fetch(ctx context.Context, c *http.Client, u string, from int6
 		return nil, 0, "", ErrNoAudio
 	}
 	req.Header.Set("User-Agent", userAgent)
+	applyStreamHeaders(req)
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", from, from+32<<10-1))
 	resp, err := c.Do(req)
 	if err != nil {
@@ -1226,6 +1227,7 @@ func (s *Service) open(client *http.Client, ctx context.Context, addr, rng strin
 		return nil, err
 	}
 	req.Header.Set("User-Agent", userAgent)
+	applyStreamHeaders(req)
 	if rng != "" {
 		req.Header.Set("Range", rng)
 	}
@@ -1342,6 +1344,20 @@ func (s *Service) alternate(ctx context.Context, f *Found, tried string) (string
 
 const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
+// neteaseMediaHost 判断 host 是否属于网易云音乐站点或音频 CDN。
+func neteaseMediaHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	return h == "music.126.net" || strings.HasSuffix(h, ".music.126.net") ||
+		h == "music.163.com" || strings.HasSuffix(h, ".music.163.com")
+}
+
+// applyStreamHeaders 为网易云音频请求补充来源头，避免 CDN 对浏览器 UA 返回 403。
+func applyStreamHeaders(req *http.Request) {
+	if req.URL != nil && neteaseMediaHost(req.URL.Hostname()) {
+		req.Header.Set("Referer", "https://music.163.com/")
+	}
+}
+
 // hosts are the only domains TrackFerry talks to, directly or through redirects.
 // 163cn.tv and 163.cn are where the 网易云 app's share links point: they only send on to
 // music.163.com, and PlaylistLink reads that one answer without following it.
@@ -1432,6 +1448,7 @@ func redirects(req *http.Request, via []*http.Request) error {
 		req.Header.Del("Cookie")
 		*req = *req.WithContext(context.WithValue(req.Context(), serverRedirectKey{}, true))
 	}
+	applyStreamHeaders(req)
 	return nil
 }
 

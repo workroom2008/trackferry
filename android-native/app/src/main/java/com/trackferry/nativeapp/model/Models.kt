@@ -176,6 +176,8 @@ data class Playlist(
     val coverUrl: String? = null,
     val canManage: Boolean = true,
     val managersLabel: String = "",
+    /** 曲库服务器上的歌单能不能从这里删（本地歌单总能删）。 */
+    val deletable: Boolean = false,
 )
 
 /** 当前登录用户身份与权限能力（来自 `GET /api/client/v1/me`）。 */

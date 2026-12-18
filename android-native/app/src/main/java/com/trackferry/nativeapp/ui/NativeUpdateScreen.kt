@@ -55,7 +55,6 @@ import androidx.compose.ui.window.Dialog
 import com.trackferry.nativeapp.design.GlassBottomSheet
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.trackferry.nativeapp.BuildConfig
 import com.trackferry.nativeapp.R
@@ -99,7 +98,6 @@ internal fun VersionUpdatesCard(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp)) {
             Text("版本与更新", style = TextStyle(fontSize = DesignTokens.TypeSize.bodyLarge, fontWeight = FontWeight.SemiBold), color = palette.inkBright)
-            BetaTag()
             Spacer(Modifier.weight(1f))
             Row(
                 modifier = Modifier.clip(RoundedCornerShape(DesignTokens.Layout.space2xlDp)).clickable(enabled = !checking) { checking = true }
@@ -111,7 +109,6 @@ internal fun VersionUpdatesCard(
                 Text(if (checking) "正在检查…" else "检查更新", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
             }
         }
-        BetaNotice()
 
         val appBusy = transfer.phase != NativeUpdates.Phase.Idle
         VersionTile(
@@ -180,13 +177,11 @@ internal fun VersionUpdatesCard(
     }
     if (notes) UpdateDialog("更新说明", { notes = false }) {
         NotesBox(server.notes, expanded = true)
-        BetaNotice()
         UpdateButtons(primary = "知道了" to { notes = false })
     }
     if (confirm) UpdateDialog("更新服务端", { confirm = false }) {
         VersionJump(server.current, server.latest, "更新时音乐服务会中断约半分钟，音箱正在播放的会停一下。")
         if (server.notes.isNotEmpty()) NotesBox(server.notes, expanded = true)
-        BetaNotice()
         UpdateButtons(
             secondary = "稍后" to { confirm = false },
             primary = "开始更新" to { confirm = false; updates.installServer() },
@@ -269,7 +264,6 @@ internal fun AppUpdateSheetHost(app: TrackFerryApp, request: Int, required: Bool
                 })
             }
         }
-        BetaNotice()
         Text(
             "更新会自动保存播放队列，装好后接着放。",
             color = palette.ink3, fontSize = DesignTokens.TypeSize.micro, lineHeight = DesignTokens.TypeSize.microLineHeight,
@@ -317,8 +311,6 @@ internal fun RequiredUpdatePage(app: TrackFerryApp) {
             UpdatePrimaryButton("立即更新", Modifier.fillMaxWidth(), app.nativeUpdates::open)
             Spacer(Modifier.height(DesignTokens.Layout.spaceLgDp))
             UpdateSecondaryButton("换一个服务端", Modifier.fillMaxWidth()) { app.signOut(); app.updateServerConfig(ServerConfig()) }
-            Spacer(Modifier.height(DesignTokens.Layout.space4xlDp))
-            Text("原生客户端仍是 Beta，可能不稳定；碰到问题欢迎反馈", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
         }
     }
 }
@@ -401,37 +393,7 @@ internal fun UpdateDialog(title: String?, onDismiss: () -> Unit, content: @Compo
     }
 }
 
-/** Beta 提醒：版本卡和每个更新弹窗都放一份，说清楚「还不稳」以及出事怎么办。 */
-@Composable
-internal fun BetaNotice(modifier: Modifier = Modifier) {
-    val palette = LocalPalette.current
-    val shape = RoundedCornerShape(DesignTokens.Layout.space2xlDp)
-    Row(
-        modifier = modifier.fillMaxWidth().clip(shape).background(palette.stone.copy(alpha = 0.10f))
-            .border(DesignTokens.Layout.hairlineDp, palette.stone.copy(alpha = 0.28f), shape).padding(horizontal = DesignTokens.Layout.space2xlDp, vertical = DesignTokens.Layout.spaceXlDp),
-        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceLgDp),
-    ) {
-        BetaTag()
-        Text(
-            "这一版是 Beta：功能还在快速迭代，可能遇到闪退、播放中断或显示不对，不建议当作唯一的播放方式。" +
-                "升级前请先备份服务端数据目录，碰到问题欢迎反馈，我们会尽快修。",
-            color = palette.ink2, fontSize = DesignTokens.TypeSize.caption, lineHeight = DesignTokens.TypeSize.captionLineHeight,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-@Composable
-internal fun BetaTag() {
-    val palette = LocalPalette.current
-    Box(
-        modifier = Modifier.border(DesignTokens.Layout.hairlineDp, palette.stone, RoundedCornerShape(DesignTokens.Layout.spaceSmDp)).padding(horizontal = DesignTokens.Layout.spaceSmDp, vertical = DesignTokens.Layout.hairlineDp),
-    ) {
-        Text("BETA", color = palette.stone, fontSize = DesignTokens.TypeSize.tag, fontWeight = FontWeight.Bold, letterSpacing = 0.08.em)
-    }
-}
-
-/** 弹窗头部：鱼徽 + 「新版到港 · BETA」+ 大号「v旧 → v新」。 */
+/** 弹窗头部：鱼徽 + 「新版到港」+ 大号「v旧 → v新」。 */
 @Composable
 private fun VersionJump(from: String, to: String, caption: String) {
     val palette = LocalPalette.current
@@ -445,7 +407,6 @@ private fun VersionJump(from: String, to: String, caption: String) {
         Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xsDp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp)) {
                 Text(if (to.isEmpty()) "TrackFerry" else "新版到港", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
-                BetaTag()
             }
             Text(
                 buildAnnotatedString {

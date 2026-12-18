@@ -1324,7 +1324,7 @@
                                 <controls:MorphIcon Kind="House" Size="15" Foreground="{ThemeResource TfStoneHiBrush}" />
                                 <StackPanel Spacing="1">
                                     <TextBlock Text="Home Assistant" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" />
-                                    <TextBlock Text="把音箱正在放的歌、歌词、封面和点歌口令实时给它，也能控制音箱" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="把音箱正在放的歌、歌词和封面实时给它，也能从它那里点歌、播报和控制音箱" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
                             </StackPanel>
                             <TextBlock x:Name="HaSummaryText" Grid.Column="1" Text="已关闭" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" Margin="0,0,8,0" />
@@ -1340,6 +1340,27 @@
                             <TextBlock Text="令牌由服务端签发并只显示这一次，换新令牌会使旧令牌立即失效。" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" />
                         </StackPanel>
                     </StackPanel>
+                </Expander>
+
+                <!-- 推送音频：内容由 PushAudioPanel 画，改了就存 -->
+                <Expander x:Name="PushAudioExpander" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
+                    <Expander.Header>
+                        <Grid Padding="0,6" ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                                <controls:MorphIcon Kind="Volume" Size="15" Foreground="{ThemeResource TfStoneHiBrush}" />
+                                <StackPanel Spacing="1">
+                                    <TextBlock Text="推送音频" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" />
+                                    <TextBlock Text="让别的程序把一个音频网址推到音箱上播，比如提醒、门铃、播客" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </StackPanel>
+                            <TextBlock x:Name="PushAudioSummaryText" Grid.Column="1" Text="已关闭" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" Margin="0,0,8,0" />
+                        </Grid>
+                    </Expander.Header>
+                    <controls:PushAudioPanel x:Name="PushAudioSettings" SummaryChanged="OnPushAudioSummary" />
                 </Expander>
 
                 <!-- 事件推送（Telegram 专属表单 + 钉钉/飞书密钥关键词拆分 + 7 事件完整复选 + 真实增删测） -->
@@ -1600,9 +1621,6 @@
                     <Grid ColumnSpacing="10">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <TextBlock Text="版本与更新" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" VerticalAlignment="Center" />
-                        <Border Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center" CornerRadius="6" Padding="7,1" BorderBrush="{ThemeResource TfStoneBrush}" BorderThickness="1" ToolTipService.ToolTip="原生客户端还在公测：可能有不稳定的地方，碰到问题欢迎反馈">
-                            <TextBlock Text="BETA" FontSize="10.5" FontWeight="Bold" CharacterSpacing="80" Foreground="{ThemeResource TfStoneBrush}" />
-                        </Border>
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                             <TextBlock x:Name="NativeUpdateCheckTime" VerticalAlignment="Center" FontSize="12" Margin="0,0,6,0" Foreground="{ThemeResource TfInk3Brush}" />
                             <Button Style="{StaticResource TfIconButtonStyle}" Click="OnCheckUpdateClick" Padding="11,6" Foreground="{ThemeResource TfInk2Brush}">

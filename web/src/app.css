@@ -422,7 +422,13 @@ small { font-size: 13px; }
 .scene::after { content: ''; position: absolute; inset: auto 0 0; height: 30%; background: var(--scene-scrim); pointer-events: none; }
 .scene > * { z-index: 1; }
 .raft { position: absolute; left: calc(var(--gut) + 2vw); top: calc(var(--shore) - var(--raft)); width: var(--raft); height: var(--raft); pointer-events: none; }
-.words { position: absolute; left: calc(var(--gut) + 2vw + var(--raft) + 5vw); right: var(--gut); bottom: calc(100svh - var(--shore) + 44px); text-shadow: var(--text-shadow); }
+/* Hangs from the shore but stops below the top bar: a short window with the local controls in it
+   used to push the line above the title into the navigation. What doesn't fit shrinks the title. */
+.words { position: absolute; left: calc(var(--gut) + 2vw + var(--raft) + 5vw); right: var(--gut); top: 92px; bottom: calc(100svh - var(--shore) + 44px); text-shadow: var(--text-shadow);
+  display: flex; flex-direction: column; justify-content: flex-end; } .words > * { flex: none; }
+.words > .title { flex: 0 1 auto; min-height: 0; overflow: hidden; }
+/* With the local controls under it the title shares the height with them, so it is sized by height too. */
+@media (min-width: 761px) { .words:has(> .ctls) h1 { font-size: clamp(34px, calc(var(--w) * .98), min(15vh, 150px)); } }
 .words > * { animation: rise .9s var(--out) both; } .words > :nth-child(2) { animation-delay: .45s; } .words > :nth-child(3) { animation-delay: .62s; }
 @keyframes rise { from { opacity: 0; transform: translateY(26px); } }
 .said { font-size: 17px; color: var(--ink2); margin-bottom: 14px; } .said span { color: var(--ink3); margin-left: 12px; font-size: 14px; }
@@ -1369,7 +1375,6 @@ button.quality { cursor: pointer; } button.quality:hover { color: var(--ink2); b
 .stereo-title-group { display: grid; gap: 6px; min-width: 0; flex: 1 1 280px; }
 .stereo-title-row { display: flex; align-items: center; gap: 8px; }
 .stereo-title-row h2 { margin: 0; font-size: 18px; font-weight: 600; }
-.stereo-exp { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; letter-spacing: .02em; color: var(--stone); background: rgb(var(--stone-rgb) / .14); border: 1px solid rgb(var(--stone-rgb) / .38); white-space: nowrap; }
 .stereo-sub { margin: 0; font-size: 13px; line-height: 1.55; color: var(--ink2); }
 .stereo-empty { padding: 14px 16px; border-radius: 12px; border: 1px dashed var(--line); background: rgb(var(--ink-rgb) / .02); }
 .stereo-empty p { margin: 0; font-size: 13.5px; line-height: 1.55; color: var(--ink2); }
@@ -1546,8 +1551,7 @@ button.quality { cursor: pointer; } button.quality:hover { color: var(--ink2); b
 .app-glyph { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 12px; color: var(--ink); background: linear-gradient(160deg, rgb(var(--ink-rgb) / .13), rgb(var(--ink-rgb) / .04)); box-shadow: inset 0 1px 0 rgb(var(--rim-rgb) / .08); }
 .app-name { min-width: 0; } .app-name b, .app-name small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-name b { font-size: 16px; font-weight: 600; line-height: 1.4; }
-/* 公测中的客户端：小号金边标签，跟在名字后面 */
-.beta-tag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 6px; font-size: 11px; font-weight: 700; line-height: 18px; letter-spacing: .04em; vertical-align: 2px; color: rgb(var(--stone-rgb)); box-shadow: inset 0 0 0 1px rgb(var(--stone-rgb) / .45); } .app-name small { margin-top: 1px; font-size: 12.5px; line-height: 1.45; color: var(--ink3); }
+ .app-name small { margin-top: 1px; font-size: 12.5px; line-height: 1.45; color: var(--ink3); }
 .app-get { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
 .app-get small { flex-basis: 100%; text-align: right; font-size: 11.5px; color: var(--ink3); }
 .app-get a, .app-get .app-get-btn { border: 0; font: inherit; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 52px; min-height: 36px; padding: 0 13px; border-radius: 99px; background: rgb(var(--ink-rgb) / .1); color: var(--ink); font-size: 13px; font-weight: 500; text-decoration: none; white-space: nowrap; -webkit-tap-highlight-color: transparent; transition: background .2s, color .2s, transform .2s var(--out); }

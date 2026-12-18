@@ -40,7 +40,7 @@ func (e *Engine) device(dev string) *device {
 	defer e.mu.Unlock()
 	d := e.devs[dev]
 	if d == nil {
-		d = &device{}
+		d = newDevice()
 		e.devs[dev] = d
 	}
 	return d
@@ -275,3 +275,5 @@ func (e *Engine) Quiet(dev string) func(back bool) {
 
 // errStopped is why a run ends when the listener stops it.
 var errStopped = errors.New("stopped by the listener")
+
+func newDevice() *device { return &device{airing: make(chan struct{}, 1)} }

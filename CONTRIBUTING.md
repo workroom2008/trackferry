@@ -11,7 +11,7 @@ web/               管理页（React + TypeScript + Vite），构建后嵌入程
 android-tv/        电视应用（Compose for TV + Media3），见 docs/android-tv.md
 android-app/       安卓手机应用（WebView 壳），见 android-app/README.md
 fnos-app/          飞牛应用包，见 fnos-app/README.md
-custom_components/ Home Assistant 集成，见 docs/homeassistant.md
+custom_components/ Home Assistant 集成和自带卡片（www/），见 docs/homeassistant.md
 build/             发版镜像
 scripts/           检查、发版与开发部署
 scripts/hooks/     Git 钩子
@@ -41,6 +41,8 @@ go vet ./... && go test -race ./...
 ```sh
 cd web && npm test && npm run build
 ```
+
+改了 Home Assistant 集成，用 `scripts/check-homeassistant.sh` 测试，需要 Python 3.14 和 uv，第一次会下载 Home Assistant 到临时目录。改卡片时用 `.claude/launch.json` 里的 `ha-card`（`node tests/homeassistant/card/serve.mjs`）打开 `tests/homeassistant/card/preview.html`，里面是虚构的音箱和曲库；地址参数 `dark=1`、`w=900`、`tab=library`、`idle=1` 切换深色、宽屏、标签和空闲。
 
 测试只用本地假服务，不得连真实的小米、飞牛、Navidrome、Jellyfin、Emby、Subsonic、在线平台或音箱。
 

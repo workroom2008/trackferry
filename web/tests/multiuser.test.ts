@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveSessionCapabilities, shouldShowUsernameField, visibleSettingGroups } from '../src/permissions.ts';
+import { homeReady, resolveSessionCapabilities, shouldShowUsernameField, visibleSettingGroups } from '../src/permissions.ts';
 import type { Session } from '../src/api.ts';
 
 test('登录页用户名框仅在 multi_user 为真时显示', () => {
@@ -55,4 +55,14 @@ test('会话权限解析：管理员全部放行，成员仅能管被授权音�
   assert.equal(memberInfo.canManageAnyAlarm, true);
   assert.equal(memberInfo.canManageSpeakerAlarm('spk-bedroom'), true);
   assert.equal(memberInfo.canManageSpeakerAlarm('spk-living'), false);
+});
+
+test('「此刻」：家人账号拿不到听歌状态也能显示，管理员要等状态和记录都到', () => {
+  const base = { listen: false, tv: false, observer: false, commands: false };
+  assert.equal(homeReady({ ...base, canSettings: false, commands: true }), true);
+  assert.equal(homeReady({ ...base, canSettings: false }), false);
+  assert.equal(homeReady({ ...base, canSettings: true, commands: true }), false);
+  assert.equal(homeReady({ ...base, canSettings: true, commands: true, observer: true }), true);
+  assert.equal(homeReady({ ...base, canSettings: true, listen: true }), true);
+  assert.equal(homeReady({ ...base, canSettings: false, tv: true }), true);
 });

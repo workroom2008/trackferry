@@ -1045,19 +1045,16 @@ class ClientApiService(
         return if (token.isNotBlank()) mapOf("Authorization" to "Bearer $token") else emptyMap()
     }
 
-    fun streamUrl(baseUrl: String, trackRef: String, qualityKey: String): String {
-        return streamUrl(baseUrl, trackRef, qualityKey, token = "")
-    }
-
-    fun streamUrl(baseUrl: String, trackRef: String, qualityKey: String, @Suppress("UNUSED_PARAMETER") token: String): String {
+    fun streamUrl(baseUrl: String, trackRef: String, qualityKey: String, title: String = "", artist: String = ""): String {
         val cleanBase = baseUrl.trimEnd('/')
         val quality = qualityKey.ifBlank { "original" }
         // 后端 /api/client/v1/stream 仅认 Authorization: Bearer 请求头，不拼接明文 ?token= 防止日志与 URL 泄露
-        return "$cleanBase/api/client/v1/stream/${encodePath(trackRef)}?quality=${encodeQuery(quality)}"
+        return "$cleanBase/api/client/v1/stream/${encodePath(trackRef)}?quality=${encodeQuery(quality)}${onlineHint(trackRef, title, artist)}"
     }
 
     fun coverUrl(baseUrl: String, coverId: String, size: Int = 600, @Suppress("UNUSED_PARAMETER") token: String = ""): String {
-        if (coverId.isBlank()) return ""
+        // 服务端没有封面时字段是 JSON null，optString 会读成字符串 "null"
+        if (coverId.isBlank() || coverId == "null") return ""
         if (coverId.startsWith("http://") || coverId.startsWith("https://")) return coverId
         val cleanBase = baseUrl.trimEnd('/')
         val validSize = when {
@@ -1072,11 +1069,19 @@ class ClientApiService(
         }
     }
 
-    fun downloadUrl(baseUrl: String, trackRef: String, qualityKey: String, @Suppress("UNUSED_PARAMETER") token: String = ""): String {
+    fun downloadUrl(baseUrl: String, trackRef: String, qualityKey: String, title: String = "", artist: String = ""): String {
         val cleanBase = baseUrl.trimEnd('/')
         val quality = qualityKey.ifBlank { "original" }
-        return "$cleanBase/api/client/v1/download/${encodePath(trackRef)}?quality=${encodeQuery(quality)}"
+        return "$cleanBase/api/client/v1/download/${encodePath(trackRef)}?quality=${encodeQuery(quality)}${onlineHint(trackRef, title, artist)}"
     }
+
+    /**
+     * 在线歌附上歌名和歌手：同步来的歌单里的歌服务端没搜过，原平台那份放不了时，
+     * 要靠歌名去别家找一份，没有就只能回 404。
+     */
+    private fun onlineHint(trackRef: String, title: String, artist: String): String =
+        if (!trackRef.startsWith("online:") || title.isBlank()) "" else
+            "&title=${encodeQuery(title)}" + if (artist.isBlank()) "" else "&artist=${encodeQuery(artist)}"
 
     fun liveEventsUrl(baseUrl: String, token: String = ""): String {
         val base = "${baseUrl.trimEnd('/')}/api/client/v1/live"
@@ -1614,7 +1619,7 @@ class ClientApiService(
         private fun resolveCoverUrl(baseUrl: String, coverRaw: String): String? {
             val cleanBase = baseUrl.trimEnd('/')
             return when {
-                coverRaw.isBlank() -> null
+                coverRaw.isBlank() || coverRaw == "null" -> null
                 coverRaw.startsWith("http://") || coverRaw.startsWith("https://") -> coverRaw
                 cleanBase.isBlank() -> coverRaw
                 coverRaw.startsWith("/") -> "$cleanBase$coverRaw"
@@ -1733,7 +1738,8 @@ class ClientApiService(
                 else -> ""
             }
             val resolvedStream = if (cleanBase.isNotBlank() && streamRef.isNotBlank()) {
-                "$cleanBase/api/client/v1/stream/${URLEncoder.encode(streamRef, "UTF-8").replace("+", "%20")}?quality=${qualityKey.ifBlank { "original" }}"
+                "$cleanBase/api/client/v1/stream/${URLEncoder.encode(streamRef, "UTF-8").replace("+", "%20")}?quality=${qualityKey.ifBlank { "original" }}" +
+                    if (streamRef.startsWith("online:") && title.isNotBlank()) "&title=${URLEncoder.encode(title, "UTF-8").replace("+", "%20")}&artist=${URLEncoder.encode(artist, "UTF-8").replace("+", "%20")}" else ""
             } else {
                 obj.optString("stream_url").ifBlank { null }
             }
@@ -1835,6 +1841,7 @@ class ClientApiService(
                 coverUrl = coverUrl,
                 canManage = canManage,
                 managersLabel = managersLabel,
+                deletable = obj.optBoolean("deletable", false),
             )
         }
 

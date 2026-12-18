@@ -1098,7 +1098,7 @@ fun TrackFerryRoot(
                                                 else -> app.networkRepository.streamRefForTrackId(base.id)
                                             }
                                             val nextStream = if (activeBaseUrl.isNotBlank()) {
-                                                app.apiService.streamUrl(activeBaseUrl, streamRef, qualityKey)
+                                                app.apiService.streamUrl(activeBaseUrl, streamRef, qualityKey, ver.title.ifBlank { base.title }, ver.artist.ifBlank { base.artist })
                                             } else base.streamUrl
                                             val switched = base.copy(
                                                 id = nextId,
@@ -1153,7 +1153,7 @@ fun TrackFerryRoot(
                                                 val cleanKey = entry.onlineKey.ifBlank { entry.trackId.removePrefix("online:") }
                                                 val baseUrl = app.activeBaseUrl()
                                                 val streamUrl = if (baseUrl.isNotBlank()) {
-                                                    app.apiService.streamUrl(baseUrl, "online:$cleanKey", playback.qualityTier.key)
+                                                    app.apiService.streamUrl(baseUrl, "online:$cleanKey", playback.qualityTier.key, entry.title, entry.artist)
                                                 } else null
                                                 Track(
                                                     id = "online:$cleanKey",

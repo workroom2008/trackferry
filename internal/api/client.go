@@ -120,6 +120,12 @@ func (s *Server) mountClientV1(mux *http.ServeMux) {
 	dev("GET "+clientAPI+"/outputs/{id}/snapshot", s.clientTVSnapshot)
 	dev("POST "+clientAPI+"/outputs/{id}/commands", s.clientTVCommand)
 	dev("POST "+clientAPI+"/handoff", s.clientHandoff)
+
+	// 传声：把录音播到选中的音箱
+	dev("GET "+clientAPI+"/announce", s.announceTargets)
+	dev("POST "+clientAPI+"/announce", s.announce)
+	dev("GET "+clientAPI+"/announce/{id}", s.announceState)
+	dev("DELETE "+clientAPI+"/announce/{id}", s.announceStop)
 }
 
 // clientServerName 返回面向客户端展示的实例名称。
@@ -154,6 +160,7 @@ func (s *Server) clientPing(w http.ResponseWriter, r *http.Request) {
 		"outputs":   s.Xiaomi != nil || s.Remote != nil || s.Cast != nil,
 		"users":     true,
 		"update":    s.Update != nil,
+		"announce":  s.Engine != nil && s.Stream != nil,
 	}
 	multiUser := false
 	if s.Store != nil {

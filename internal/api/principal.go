@@ -89,6 +89,7 @@ const (
 	RouteMember RouteRole = "member"
 	RouteAdmin  RouteRole = "admin"
 	RouteHA     RouteRole = "ha"
+	RoutePush   RouteRole = "push"
 	RouteClient RouteRole = "client"
 )
 
@@ -227,7 +228,7 @@ func (s *Server) canManageList(ctx context.Context, p Principal, listID string) 
 	if s.Store == nil {
 		return true, nil, nil
 	}
-	managers, err := s.Store.ListManagers(ctx, listID)
+	managers, err := s.listManagers(ctx, listID)
 	if err != nil {
 		return false, nil, err
 	}
@@ -302,7 +303,9 @@ func (s *Server) decorateLists(ctx context.Context, p Principal, all []lists.Lis
 	for _, l := range all {
 		var ms []store.ListManager
 		if !l.ReadOnly && l.ID != "favorites" && mgrMap != nil {
-			ms = mgrMap[l.ID]
+			for _, id := range s.listAliases(ctx, l.ID) {
+				ms = mergeManagers(ms, mgrMap[id])
+			}
 		}
 		if ms == nil {
 			ms = []store.ListManager{}
@@ -320,7 +323,7 @@ func (s *Server) decorateLists(ctx context.Context, p Principal, all []lists.Lis
 func (s *Server) decorateList(ctx context.Context, p Principal, l lists.List) listWithManagers {
 	var ms []store.ListManager
 	if !l.ReadOnly && l.ID != "favorites" && s.Store != nil {
-		ms, _ = s.Store.ListManagers(ctx, l.ID)
+		ms, _ = s.listManagers(ctx, l.ID)
 	}
 	if ms == nil {
 		ms = []store.ListManager{}
@@ -363,4 +366,46 @@ func (s *Server) canManageAlarm(ctx context.Context, p Principal, deviceID strin
 
 func isDuplicateUsernameErr(err error) bool {
 	return errors.Is(err, store.ErrDuplicateUsername)
+}
+
+// listAliases are the IDs a playlist's managers may be kept under: a playlist of the first
+// library server has a bare ID in one view and "kind~ID" in another.
+func (s *Server) listAliases(ctx context.Context, listID string) []string {
+	if s.Lists == nil {
+		return []string{listID}
+	}
+	return s.Lists.ListAliases(ctx, listID)
+}
+
+// listManagers are the managers of a playlist under any of its IDs: when they were set under
+// both, all of them manage it, which never lets in someone either record kept out.
+func (s *Server) listManagers(ctx context.Context, listID string) ([]store.ListManager, error) {
+	var out []store.ListManager
+	for _, id := range s.listAliases(ctx, listID) {
+		ms, err := s.Store.ListManagers(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		out = mergeManagers(out, ms)
+	}
+	if out == nil {
+		out = []store.ListManager{}
+	}
+	return out, nil
+}
+
+func mergeManagers(a, b []store.ListManager) []store.ListManager {
+	for _, m := range b {
+		seen := false
+		for _, x := range a {
+			if x.ID == m.ID {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			a = append(a, m)
+		}
+	}
+	return a
 }

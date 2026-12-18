@@ -420,7 +420,7 @@ fun FundingAndCrewSection(
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "第一档攒满了，谢谢每一位同路人。安卓和 Windows 原生端已经做出来，正在公测；iOS 和 Mac 接着按赞赏开工，攒到就开。",
+                text = "第一档攒满了，谢谢每一位同路人。安卓和 Windows 原生端已经做出来，可以用了；iOS 和 Mac 接着按赞赏开工，攒到就开。",
                 color = palette.ink2,
                 fontSize = DesignTokens.TypeSize.body,
                 lineHeight = DesignTokens.TypeSize.bodyLarge,

@@ -10,6 +10,7 @@ import { ListsSettings } from '../components/ListsSettings';
 import { LibraryServerCard } from '../components/LibraryServer';
 import { HomeAssistant } from '../components/HomeAssistant';
 import { HooksCard } from '../components/Hooks';
+import { PushAudioCard } from '../components/PushAudio';
 import { BackupCard, LogsCard } from '../components/OpsCards';
 import { MyAccountCard } from '../components/MyAccount';
 import { FamilyMembersCard } from '../components/FamilyMembers';
@@ -108,6 +109,7 @@ export function Account({ account, devices = [], build, startScanning, onChanged
   const addressLight = useCallback((l: Light) => setLights((x) => ({ ...x, address: l === 'ok' ? undefined : l })), []);
   const storageLight = useCallback((l: Light) => setLights((x) => ({ ...x, storage: l === 'ok' ? undefined : l })), []);
   const homeLight = useCallback((l: Light) => setLights((x) => ({ ...x, home: l })), []);
+  const pushLight = useCallback((l: Light) => setLights((x) => ({ ...x, push: l })), []);
   const hooksLight = useCallback((l: Light) => setLights((x) => ({ ...x, hooks: l === 'off' ? undefined : l })), []);
   const aboutLight = useCallback((l: Light | null) => setLights((x) => ({ ...x, about: l ?? undefined })), []);
   const [more, setMore] = useState(false);
@@ -239,6 +241,7 @@ export function Account({ account, devices = [], build, startScanning, onChanged
       {canSettings && <FamilyMembersCard devices={devices} />}
       {canSettings && <HomeAssistant onLight={homeLight} />}
       {canSettings && <HooksCard onLight={hooksLight} />}
+      {canSettings && <PushAudioCard onLight={pushLight} />}
       {canSettings && <LogsCard />}
       {canSettings && <BackupCard onChanged={onChanged} />}
       <MyAccountCard onLogout={onLogout} />

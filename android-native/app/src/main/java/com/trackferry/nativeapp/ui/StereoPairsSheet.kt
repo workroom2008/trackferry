@@ -197,7 +197,7 @@ private fun stereoRunStatusText(outcome: String): String = when (outcome) {
     else -> outcome
 }
 
-/** 设备页内嵌的「立体声组合（实验性）」区块（1:1 对齐 Web 与 Windows 端）。 */
+/** 设备页内嵌的「立体声组合」区块（1:1 对齐 Web 与 Windows 端）。 */
 @Composable
 internal fun StereoPairsSectionCard(
     speakers: List<SpeakerDeviceState>,
@@ -219,7 +219,6 @@ internal fun StereoPairsSectionCard(
     if (present.size < 2 && pairs.isEmpty()) return
 
     val cardShape = RoundedCornerShape(DesignTokens.Layout.space3xlDp)
-    val pillShape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp)
     val innerShape = RoundedCornerShape(DesignTokens.Layout.spaceXlDp)
 
     Column(
@@ -247,20 +246,6 @@ internal fun StereoPairsSectionCard(
                     fontSize = DesignTokens.TypeSize.bodyLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Box(
-                    modifier = Modifier
-                        .clip(pillShape)
-                        .background(palette.stone.copy(alpha = 0.16f))
-                        .border(DesignTokens.Layout.hairlineDp, palette.stone.copy(alpha = 0.38f), pillShape)
-                        .padding(horizontal = DesignTokens.Layout.spaceMdDp, vertical = DesignTokens.Layout.space2xsDp),
-                ) {
-                    Text(
-                        text = "实验性",
-                        color = palette.stone,
-                        fontSize = DesignTokens.TypeSize.dockLabel,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
             }
             if (freeCount >= 2) {
                 StereoActionPill(
@@ -724,7 +709,7 @@ internal fun StereoLabDialog(
                     .verticalScroll(scrollState),
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xlDp),
             ) {
-                // 顶部实验性前提横幅（不在 subtitle 重复，打开即完整可见）
+                // 顶部前提横幅（不在 subtitle 重复，打开即完整可见）
                 val bannerShape = RoundedCornerShape(DesignTokens.Layout.spaceXlDp)
                 Row(
                     modifier = Modifier
@@ -736,16 +721,6 @@ internal fun StereoLabDialog(
                     verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
                 ) {
-                    val badgeShape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp)
-                    Box(
-                        modifier = Modifier
-                            .clip(badgeShape)
-                            .background(palette.stone.copy(alpha = 0.16f))
-                            .border(DesignTokens.Layout.hairlineDp, palette.stone.copy(alpha = 0.38f), badgeShape)
-                            .padding(horizontal = DesignTokens.Layout.spaceMdDp, vertical = DesignTokens.Layout.space2xsDp),
-                    ) {
-                        Text("实验性", color = palette.stone, fontSize = DesignTokens.TypeSize.dockLabel, fontWeight = FontWeight.SemiBold)
-                    }
                     Text(
                         text = "仅用于已在米家 / 小爱音箱 App 组成原生立体声的两台音箱（不做双推）。请逐条试听，亲耳听到双边出声后再点「满意，启用这个方案」。",
                         color = palette.ink2,

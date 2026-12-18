@@ -76,7 +76,7 @@ public sealed record SpeakerDevice(
     int WatchRecorded = 0);
 
 /// <summary>
-/// 立体声组合模型（实验性，对应 GET /api/stereo）。
+/// 立体声组合模型（对应 GET /api/stereo）。
 /// </summary>
 public sealed record StereoPairModel(
     string Id,

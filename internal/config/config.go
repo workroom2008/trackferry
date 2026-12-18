@@ -186,6 +186,17 @@ func (c Config) LocalURL() (string, error) {
 }
 
 // ListenPort extracts the TCP port from a listen address such as ":18561".
+// ListenNetwork is the network to listen on for an address. 0.0.0.0 means IPv4 only: Go would
+// otherwise open a dual-stack socket for any unspecified host, which on a NAS with a public IPv6
+// address puts the port on the internet. [::] or a bare :port keep listening on both.
+func ListenNetwork(listen string) string {
+	host, _, err := net.SplitHostPort(listen)
+	if err == nil && host == "0.0.0.0" {
+		return "tcp4"
+	}
+	return "tcp"
+}
+
 func ListenPort(listen string) (int, error) {
 	_, portStr, err := net.SplitHostPort(listen)
 	if err != nil {

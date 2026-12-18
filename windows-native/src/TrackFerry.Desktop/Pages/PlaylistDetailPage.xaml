@@ -54,6 +54,9 @@
                     <Button Style="{StaticResource TfIconButtonStyle}" Click="OnDownloadAllClick" Padding="15,8" BorderBrush="{ThemeResource TfLineBrush}">
                         <TextBlock Text="全部离线缓存" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" />
                     </Button>
+                    <Button x:Name="DeletePlaylistBtn" Visibility="Collapsed" Style="{StaticResource TfIconButtonStyle}" Click="OnDeletePlaylistClick" Padding="15,8" BorderBrush="{ThemeResource TfLineBrush}">
+                        <TextBlock Text="删除歌单" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" />
+                    </Button>
                 </StackPanel>
             </StackPanel>
         </Grid>

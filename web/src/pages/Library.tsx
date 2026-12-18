@@ -422,10 +422,10 @@ function PlaylistPage({ guid, devices, navigate }: { guid: string; devices: Devi
             {list.resume && <div className="fixed-acts"><small className="muted">上次听到第 {list.resume.index + 1} 首 · {list.resume.title} · {length(list.resume.position_ms)}</small><Play what={{ ...from, ref: list.entries.find((e) => e.state !== 'missing')?.ref }} title={`从头播放${list.name}`} devices={devices} label="从头播放" /></div>}
             <div className="fixed-acts">
               {list.local && canManage && (
-                <>
-                  <button type="button" className="btn btn-quiet btn-small" onClick={() => { setNewName(list.name); setEditError(''); setEditing('rename'); }}>重命名</button>
-                  <button type="button" className="btn btn-quiet btn-small" onClick={() => { setEditError(''); setEditing('delete'); }}>删除歌单</button>
-                </>
+                <button type="button" className="btn btn-quiet btn-small" onClick={() => { setNewName(list.name); setEditError(''); setEditing('rename'); }}>重命名</button>
+              )}
+              {(list.local || list.deletable) && canManage && (
+                <button type="button" className="btn btn-quiet btn-small" onClick={() => { setEditError(''); setEditing('delete'); }}>删除歌单</button>
               )}
               {isAdmin && !localPlayer() && (
                 <button type="button" className="btn btn-quiet btn-small" onClick={openManagers}>管理者</button>
@@ -435,10 +435,10 @@ function PlaylistPage({ guid, devices, navigate }: { guid: string; devices: Devi
         </header>
         {editing && <Sheet title={editing === 'delete' ? '删除歌单' : editing === 'managers' ? '歌单管理者' : '重命名歌单'} onClose={() => { if (!saving) setEditing(null); }}>
           <form className="new-list" onSubmit={(e) => { e.preventDefault(); void edit(); }}>
-            {editing === 'delete' ? <p>删除「{list.name}」？里面的歌曲会留在曲库和收藏中。</p>
+            {editing === 'delete' ? <p>{list.local ? `删除「${list.name}」？里面的歌曲会留在曲库和收藏中。` : `在${list.from || '曲库服务器'}上删除「${list.name}」？那边的 App 里也会一起消失，里面的歌曲会留在曲库和收藏中。`}</p>
               : editing === 'managers' ? (
                 <>
-                  <p className="muted">勾选可以删歌、改名、删歌单的家庭成员；不勾选任何成员时所有人都能删改。{!list.local && '注意：该歌单存在曲库服务器上，在对方 App 中直接删歌无法拦截。'}</p>
+                  <p className="muted">勾选可以删歌、改名、删歌单的家庭成员；不勾选任何成员时所有人都能删改。{!list.local && '注意：该歌单存在曲库服务器上，在对方 App 中直接删歌、删歌单无法拦截。'}</p>
                   {allUsers.length === 0 ? <p className="muted">还没有家庭成员，请先在「设置 → 家庭成员」添加。</p> : (
                     <div className="check-grid">
                       {allUsers.map((u) => (

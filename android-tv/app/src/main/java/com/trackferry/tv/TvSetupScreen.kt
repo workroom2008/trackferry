@@ -49,26 +49,39 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
 
+private enum class Step { Pick, Address }
+
+/**
+ * 连接曲库。三种情形各一页，不混在一起：
+ * 第一次连（或重新配对）：列出局域网里找到的，最后一行永远是“手动输入地址”；
+ * 上次连的那台现在连不上：列出存着的地址各自为什么不通，可以再试、换地址（局域网地址不用重新配对）、换服务器；
+ * 输入地址：一个输入框，在家、在外各给一个例子。
+ */
 @Composable
-internal fun TvSetupScreen(onPaired: (TvLink) -> Unit, demo: () -> Unit, saved: TvLink? = null, onForget: () -> Unit = {}, onBack: (() -> Unit)? = null) {
+internal fun TvSetupScreen(onPaired: (TvLink) -> Unit, demo: () -> Unit, saved: TvLink? = null, onForget: () -> Unit = {}, onBack: (() -> Unit)? = null,
+                           start: Server? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var scan by remember { mutableStateOf(Scan()) }
     var sweep by remember { mutableIntStateOf(0) }
     var settled by remember { mutableStateOf(false) }
-    var manual by remember { mutableStateOf(false) }
-    var entered by remember { mutableStateOf(saved?.server?.takeIf { it.web }?.address?.toString().orEmpty()) }
+    var step by remember { mutableStateOf(Step.Pick) }
+    var entered by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var attempt by remember { mutableStateOf<PairAttempt?>(null) }
     var error by remember { mutableStateOf("") }
+    var confirmForget by remember { mutableStateOf(false) }
+    val reach = remember { androidx.compose.runtime.mutableStateMapOf<String, Reach>() }
     val first = remember { FocusRequester() }
-    val found = remember { FocusRequester() }
+    val lost = saved != null
+    val routes = listOfNotNull(saved?.server, saved?.alternate).sortedBy { if (it.web) 1 else 0 }
 
     LaunchedEffect(sweep, attempt) {
         if (attempt != null) return@LaunchedEffect
@@ -77,35 +90,90 @@ internal fun TvSetupScreen(onPaired: (TvLink) -> Unit, demo: () -> Unit, saved: 
         discover(context).collect { scan = it }
     }
     LaunchedEffect(sweep, attempt) { if (attempt == null) { delay(4_000); settled = true } }
-    LaunchedEffect(attempt != null, manual) { withFrameNanos {}; runCatching { first.requestFocus() } }
+    // The saved addresses, asked again on each 再试一次: what the screen says is what just happened.
+    LaunchedEffect(sweep) {
+        val pin = saved?.server?.pin ?: return@LaunchedEffect
+        reach.clear()
+        // Both are asked at once, but only one is taken, once: home before away, so an away answer
+        // that comes in later never replaces the direct line at home.
+        kotlinx.coroutines.coroutineScope {
+            val answers = routes.map { r ->
+                async {
+                    val key = r.address.toString()
+                    reach[key] = Reach.Asking
+                    val at = android.os.SystemClock.elapsedRealtime()
+                    try {
+                        withContext(Dispatchers.IO) { TvClient.probe(r.address, pin, r.web) }
+                            .also { reach[key] = Reach.Up(android.os.SystemClock.elapsedRealtime() - at) }
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { reach[key] = Reach.Down(e.tvMessage("连不上")); null }
+                }
+            }
+            for ((i, answer) in answers.withIndex()) {
+                val server = answer.await() ?: continue
+                val r = routes[i]
+                onPaired(saved.copy(server = server, alternate = routes.firstOrNull { it.address != r.address }))
+                break
+            }
+        }
+    }
+    // Sent here to pair through one address: the code comes up straight away.
+    LaunchedEffect(start) {
+        val target = start ?: return@LaunchedEffect
+        busy = true
+        try { attempt = withContext(Dispatchers.IO) { TvClient.begin(target, Build.MODEL.take(64).ifBlank { "Android TV" }) } }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { error = e.tvMessage("这个网址现在没法配对") }
+        finally { busy = false }
+    }
+    LaunchedEffect(saved == null) { confirmForget = false; step = Step.Pick; error = "" }
+    LaunchedEffect(attempt != null, step, confirmForget, saved == null) { withFrameNanos {}; runCatching { first.requestFocus() } }
     fun cancelAttempt() {
         val previous = attempt ?: return
         attempt = null
         error = ""
         scope.launch(Dispatchers.IO) { runCatching { TvClient.cancel(previous) } }
     }
-    BackHandler(attempt != null || manual) { if (attempt != null) cancelAttempt() else manual = false }
+    BackHandler(attempt != null || step != Step.Pick || confirmForget) {
+        when {
+            attempt != null -> cancelAttempt()
+            confirmForget -> confirmForget = false
+            else -> { step = Step.Pick; error = "" }
+        }
+    }
 
-    val choose: (HttpUrl, String?) -> Unit = { address, expected ->
-        if (!busy) scope.launch {
+    // Connects to an address. The server this TV already knows: checked by its identity and taken
+    // as it is, the other saved address kept beside it. Any other, or a new https address: a pairing.
+    fun choose(address: HttpUrl, expected: String?, web: Boolean) {
+        if (busy) return
+        scope.launch {
             busy = true
             error = ""
             try {
-                val web = manual && entered.trim().startsWith("https://", ignoreCase = true)
                 val server = withContext(Dispatchers.IO) { TvClient.probe(address, saved?.server?.pin ?: expected, web) }
-                if (saved == null || web && (!saved.server.web || address != saved.server.address)) attempt = withContext(Dispatchers.IO) {
-                    TvClient.begin(server, Build.MODEL.take(64).ifBlank { "Android TV" })
-                } else onPaired(saved.copy(server = server))
+                // A LAN address is held to the server's key; an https one the TV has not used before could be
+                // anyone answering with the public id, so it gets a pairing before the credentials go there.
+                if (saved != null && (!web || routes.any { it.address == server.address })) {
+                    val other = routes.firstOrNull { it.web != server.web }
+                    onPaired(saved.copy(server = server, alternate = other))
+                } else attempt = withContext(Dispatchers.IO) { TvClient.begin(server, Build.MODEL.take(64).ifBlank { "Android TV" }) }
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error = e.tvMessage("无法连接 TrackFerry") }
+            catch (e: Exception) {
+                error = if (saved != null && e.message == "服务身份或版本不匹配") "这个地址上不是「${saved.server.name}」。要连别的服务器，先选“换一台服务器”。"
+                else e.tvMessage("连不上这个地址")
+            }
             finally { busy = false }
         }
     }
-    // The first server found takes the focus once, so OK connects to it straight away.
-    val any = attempt == null && !manual && scan.servers.isNotEmpty()
-    LaunchedEffect(any) { if (any) { delay(60); runCatching { found.requestFocus() } } }
-    val auto = scan.servers.firstOrNull { saved != null && !saved.server.web && it.pin == saved.server.pin && it.address != saved.server.address }
-    LaunchedEffect(auto) { if (auto != null && !busy && !manual) choose(auto.address, auto.pin) }
+    fun submit() {
+        val raw = entered.trim()
+        val address = serverAddress(raw)
+        if (address == null) { error = "在家填 NAS 的 IP，在外填完整的 https 网址"; return }
+        choose(address, null, raw.startsWith("https://", ignoreCase = true))
+    }
+    // The saved server answering on the network at a new address: taken over without asking.
+    val moved = scan.servers.firstOrNull { saved != null && it.pin == saved.server.pin && routes.none { r -> r.address == it.address } }
+    LaunchedEffect(moved) { if (moved != null && !busy && step == Step.Pick) choose(moved.address, moved.pin, false) }
     LaunchedEffect(attempt) {
         val current = attempt ?: return@LaunchedEffect
         val completed = withTimeoutOrNull(300_000) {
@@ -123,56 +191,109 @@ internal fun TvSetupScreen(onPaired: (TvLink) -> Unit, demo: () -> Unit, saved: 
             false
         }
         if (completed == true) onPaired(TvLink(current.server, current.token))
-        else { attempt = null; error = "配对码已过期，请重新选择服务器" }
+        else { attempt = null; error = "配对码过期了，再选一次服务器" }
     }
 
-    Column(Modifier.fillMaxWidth(.9f).padding(vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxWidth(.9f).padding(vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             FerryBrand()
-            onBack?.let { StageNav("返回设置", TvGlyph.Back, onClick = it) }
+            onBack?.let { StageNav("返回", TvGlyph.Back, onClick = it) }
         }
-        StagePanel(Modifier.fillMaxWidth()) {
-            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                if (attempt != null) {
-                    PairCode(attempt!!, error, Modifier.focusRequester(first), ::cancelAttempt)
-                } else {
-                    Text(if (saved == null) "连接你的曲库" else "连接设置", color = Ink, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
-                    if (saved != null) Text("${saved.server.name} · ${saved.server.address.host}", color = Teal, fontSize = 15.sp)
-                    val servers = scan.servers.filter { saved == null || it.pin == saved.server.pin }.distinctBy { it.pin ?: it.address.toString() }
-                    Text(when {
-                        busy -> "正在连接…"
-                        scan.failed -> "暂时无法搜索局域网，可以手动连接。"
-                        servers.size == 1 -> "在局域网里找到了它，按确认连接"
-                        servers.isNotEmpty() -> "在局域网里找到 ${servers.size} 台，选一台连接"
-                        settled -> "未发现服务器。UDP 5353 只用于局域网自动发现，跨网或反代请手动连接。"
-                        else -> "正在搜索局域网中的 TrackFerry…"
-                    }, color = Muted, fontSize = 18.sp)
-                    if (manual) {
-                        val connect = remember { FocusRequester() }
-                        val submit = {
-                            val address = serverAddress(entered)
-                            if (address == null) error = "直连填主机名和端口，反代填完整 HTTPS 地址"
-                            else choose(address, null)
-                        }
-                        Text("直连填 NAS 地址，默认端口 18562。反代填 https://域名:端口，可带路径，转发到网页端口 18561。", color = Muted, fontSize = 15.sp)
-                        Text("没有 UDP 5353 仍可手动配对、播放和遥控。反代配对需在管理网页验证管理员密码。", color = Muted, fontSize = 15.sp)
-                        TvInput(entered, { entered = it }, "NAS 地址或 HTTPS 反代地址", Modifier.focusRequester(first).focusProperties { down = connect }, submit = submit)
-                        TvButton("连接", Modifier.focusRequester(connect), enabled = !busy && entered.isNotBlank(), onClick = submit)
-                    } else {
-                        if (servers.isNotEmpty()) Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            servers.take(4).forEachIndexed { i, target ->
-                                ServerCard(target, !busy, if (i == 0) Modifier.focusRequester(found) else Modifier) { choose(target.address, target.pin) }
-                            }
-                        }
-                        Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            TvButton(if (servers.isEmpty()) "重新搜索" else "再搜一次", Modifier.focusRequester(first), !busy) { error = ""; sweep++ }
-                            TvButton("手动连接", enabled = !busy) { manual = true }
-                            if (saved == null) TvButton("试听验证曲", onClick = demo)
-                            else TvButton("换一台服务器", onClick = onForget)
-                        }
-                    }
+        val current = attempt
+        when {
+            current != null -> StagePanel(Modifier.fillMaxWidth()) { PairCode(current, error, Modifier.focusRequester(first), ::cancelAttempt) }
+            confirmForget && saved != null -> {
+                Heading("换一台服务器？", "这台电视会忘掉「${saved.server.name}」，之后要重新配对。")
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvButton("忘掉它，重新找", Modifier.focusRequester(first), onClick = onForget)
+                    TvButton("取消") { confirmForget = false }
                 }
-                if (error.isNotBlank() && attempt == null) Text(error, color = Accent, fontSize = 17.sp)
+            }
+            step == Step.Address -> {
+                Heading(if (saved != null) "「${saved.server.name}」的新地址" else "输入地址", "")
+                val connect = remember { FocusRequester() }
+                TvInput(entered, { entered = it; error = "" }, "192.168.1.20 或 https://music.example.com",
+                    Modifier.focusRequester(first).focusProperties { down = connect }, submit = ::submit)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Example("在家", "NAS 的局域网 IP，比如 192.168.1.20，端口默认 18562")
+                    Example("在外", "网页在外用的 https 网址，比如 https://music.example.com")
+                }
+                if (error.isNotBlank()) Text(error, color = Accent, fontSize = 17.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvButton(if (busy) "正在连接…" else "连接", Modifier.focusRequester(connect), enabled = !busy && entered.isNotBlank(), primary = true, onClick = ::submit)
+                    TvButton("返回", enabled = !busy) { step = Step.Pick; error = "" }
+                }
+            }
+            saved != null -> {
+                val asking = reach.values.any { it == Reach.Asking } || busy
+                Heading(if (asking) "正在连「${saved.server.name}」…" else "连不上「${saved.server.name}」",
+                    if (asking) "" else "存着的地址都没连上。NAS 在家换了地址会自己找到，也可以输入新地址。")
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    routes.forEach { r ->
+                        val state = reach[r.address.toString()]
+                        RouteRow(if (r.web) "在外" else "在家", shown(r.address), false, state, "",
+                            enabled = !busy && state !is Reach.Asking) { choose(r.address, saved.server.pin, r.web) }
+                    }
+                    if (routes.none { it.web }) Text("还没存在外地址。出门也想听，连上以后在「设置 › 连接」里加。", color = Muted, fontSize = 15.sp)
+                }
+                if (error.isNotBlank()) Text(error, color = Accent, fontSize = 17.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvButton("再试一次", Modifier.focusRequester(first), enabled = !asking) { error = ""; sweep++ }
+                    TvButton("输入新地址", enabled = !busy) { entered = ""; error = ""; step = Step.Address }
+                    TvButton("换一台服务器", enabled = !busy) { confirmForget = true }
+                }
+            }
+            else -> {
+                val servers = scan.servers.distinctBy { it.pin ?: it.address.toString() }
+                Heading(if (onBack != null) "重新配对" else "连接你的曲库", when {
+                    busy -> "正在连接…"
+                    scan.failed -> "这台电视暂时没法搜局域网，输入地址也能连。"
+                    servers.isNotEmpty() -> "在这个网络里找到 ${servers.size} 台，选一台，按确认"
+                    settled -> "这个网络里没找到。电视和 NAS 不在同一个网络，或者要从外面连，就输入地址。"
+                    else -> "正在这个网络里找 TrackFerry…"
+                })
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    servers.take(4).forEachIndexed { i, target ->
+                        ServerCard(target, !busy, if (i == 0) Modifier.focusRequester(first) else Modifier) { choose(target.address, target.pin, false) }
+                    }
+                    AddressCard(!busy, if (servers.isEmpty()) Modifier.focusRequester(first) else Modifier) { entered = ""; error = ""; step = Step.Address }
+                }
+                if (error.isNotBlank()) Text(error, color = Accent, fontSize = 17.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvButton("再找一次", enabled = !busy) { error = ""; sweep++ }
+                    if (onBack == null) TvButton("先听听试音曲", onClick = demo)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Heading(title: String, about: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, color = Ink, fontSize = 32.sp, fontWeight = FontWeight.SemiBold)
+        if (about.isNotBlank()) Text(about, color = Muted, fontSize = 17.sp)
+    }
+}
+
+@Composable
+private fun Example(label: String, text: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.width(40.dp), color = Teal, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Text(text, color = Muted, fontSize = 15.sp)
+    }
+}
+
+/** 列表最后一行：不在列表里的，输入地址来连。 */
+@Composable
+private fun AddressCard(enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    StageTile(modifier.fillMaxWidth().height(70.dp).onFocusChanged { focused = it.isFocused }, enabled = enabled, quiet = true, onClick = onClick) {
+        Row(Modifier.fillMaxSize().padding(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(54.dp), contentAlignment = Alignment.Center) { StageIcon(TvGlyph.Add, Modifier.size(22.dp), if (focused) Ink else Muted) }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("输入地址", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                Text("局域网 IP，或在外的 https 网址", color = Muted, fontSize = 14.sp)
             }
         }
     }
@@ -215,14 +336,14 @@ private fun PairCode(attempt: PairAttempt, trouble: String, focus: Modifier, can
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(36.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text(if (attempt.server.web) "在管理网页确认配对并验证密码" else "在网页上输入配对码", color = Ink, fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif, fontSize = 32.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (attempt.server.web) "在网页上确认配对" else "在网页上输入配对码", color = Ink, fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif, fontSize = 32.sp, fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 attempt.code.forEachIndexed { i, digit ->
                     if (i == 3) Box(Modifier.width(14.dp))
                     KeyCap(digit)
                 }
             }
-            Text("打开 TrackFerry 网页，进入「电视和投放」，输入这 6 位数字并批准。", color = Muted, fontSize = 16.sp)
+            Text(if (attempt.server.web) "打开 TrackFerry 网页的「电视」页，输入这 6 位数字，再输入管理密码批准。" else "打开 TrackFerry 网页的「电视」页，输入这 6 位数字并批准。", color = Muted, fontSize = 16.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(attempt.server.name, color = Teal, fontSize = 15.sp)
                 Text(if (trouble.isNotBlank()) trouble else "等待批准…", color = if (trouble.isNotBlank()) Accent else Muted, fontSize = 14.sp)
@@ -287,6 +408,9 @@ internal fun TvInput(value: String, onValue: (String) -> Unit, hint: String, mod
 
 internal fun Throwable.tvMessage(fallback: String): String = when (this) {
     is TvHttpError -> message ?: fallback
-    is javax.net.ssl.SSLException -> "服务器身份校验失败"
-    else -> fallback
+    is javax.net.ssl.SSLException -> "证书或服务器身份对不上"
+    is java.net.UnknownHostException -> "找不到这个域名"
+    is java.net.SocketTimeoutException -> "等了很久没有回应"
+    is java.net.ConnectException, is java.net.NoRouteToHostException -> "这个地址上没有回应"
+    else -> message?.takeIf { it == "服务身份或版本不匹配" } ?: fallback
 }

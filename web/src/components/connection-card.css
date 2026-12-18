@@ -208,3 +208,14 @@
   color: var(--ink2);
   cursor: pointer;
 }
+
+.conn-page {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+.conn-page p {
+  margin: 0;
+}

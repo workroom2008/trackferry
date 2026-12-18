@@ -297,6 +297,27 @@ func (m *MP3) ffmpeg(ctx context.Context, in string, stdin io.Reader, tmp string
 	return nil
 }
 
+// Encode converts a short recording held in memory.
+func (m *MP3) Encode(ctx context.Context, data []byte) ([]byte, error) {
+	if m == nil || m.FFmpeg == "" {
+		return nil, ErrNoConverter
+	}
+	dir, err := os.MkdirTemp("", "trackferry-clip-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	// From a file: an M4A may keep its index at the end, which a pipe cannot go back from.
+	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out.mp3")
+	if err := os.WriteFile(in, data, 0o600); err != nil {
+		return nil, err
+	}
+	if err := m.ffmpeg(ctx, in, nil, out, 128, false); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(out)
+}
+
 // trim deletes the least recently used files until the directory fits its cap, never keep.
 func (m *MP3) trim(keep string) {
 	dir := m.Where()

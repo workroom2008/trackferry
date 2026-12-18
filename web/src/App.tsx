@@ -23,6 +23,7 @@ import { bindPlayer, here } from './here';
 import { cancelRemotePlay } from './playback';
 
 const ExperiencePage = lazy(() => import('./pages/Experience'));
+const AnnounceTab = lazy(() => import('./components/Announce').then((m) => ({ default: m.AnnounceTab })));
 const LocalPlayer = lazy(() => import('./local-player/LocalPlayer'));
 const identitySignal = 'trackferry.identity.changed';
 function broadcastChange() {
@@ -323,6 +324,7 @@ function Inner() {
                 {t.page === 'speakers' && !canSettings ? '闹钟' : t.label}{t.page === 'account' && needsAttention && <span className="dot" aria-label="需要处理" />}
               </a>
             ))}
+            <Suspense><AnnounceTab /></Suspense>
             <ThemeButton variant="tab" />
           </nav>
           </>

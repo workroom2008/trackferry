@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import android.widget.Toast
@@ -39,6 +40,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Brush
@@ -59,56 +62,117 @@ internal fun StagePanel(modifier: Modifier = Modifier, padding: Dp = 14.dp, cont
         .padding(padding), content = content)
 }
 
+private enum class Item { Server, Favorites, Sound, HomeQuality, AwayQuality, Screen, Update, About }
+
+/**
+ * 设置：左边一列设置项，各自写着现在的值；右边是光标所在那一项的选项，用中的打勾。
+ * 像电视系统自己的设置，按右进选项，按左回列表。
+ */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 internal fun TvMineScreen(nas: NasConnection, shelf: Shelf?, busy: Boolean, gutter: Dp, short: Boolean,
                           open: (Collection) -> Unit, settings: () -> Unit) {
-    val favorites = shelf?.collections?.firstOrNull { it.source == "favorites" }
-    val server = nas.link.server
     val context = LocalContext.current
+    val favorites = shelf?.collections?.firstOrNull { it.source == "favorites" }
+    val link = nas.link
     val version = remember(context) { TvUpdate.installed(context) }
-    val gap = if (short) 9.dp else 14.dp
+    val sound by SoundSettings.preset.collectAsState()
+    val awake by ScreenSettings.awake.collectAsState()
+    val step by TvUpdate.step.collectAsState()
+    var shown by remember { mutableStateOf(Item.Server) }
     val first = remember { FocusRequester() }
+    val current = remember { FocusRequester() }
     LaunchedEffect(Unit) { withFrameNanos {}; runCatching { first.requestFocus() } }
-    Row(Modifier.fillMaxSize().padding(horizontal = gutter - 8.dp), horizontalArrangement = Arrangement.spacedBy(if (short) 8.dp else 14.dp)) {
-        Column(Modifier.weight(1.1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(horizontal = 8.dp).padding(top = 4.dp, bottom = 36.dp), verticalArrangement = Arrangement.spacedBy(gap)) {
-            Text("设置", color = Ink, fontFamily = FontFamily.SansSerif, fontSize = if (short) 26.sp else 34.sp, fontWeight = FontWeight.SemiBold)
-            StagePanel(Modifier.fillMaxWidth(), padding = 14.dp) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Image(painterResource(R.drawable.fish_mark), null, Modifier.size(if (short) 46.dp else 58.dp))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        FitText(server.name, color = Ink, fontSize = if (short) 17.sp else 21.sp, fontWeight = FontWeight.SemiBold)
-                        FitText("已配对 · ${server.address.host}", color = Teal, fontSize = 13.sp)
-                    }
-                    TvButton("连接设置", Modifier.focusRequester(first), onClick = settings)
-                }
-            }
-            SoundPanel(short)
-            QualityPanel(nas)
-            ScreenPanel()
-            UpdatePanel(nas, version, short)
+    LaunchedEffect(nas) {
+        val now = TvUpdate.step.value
+        if (now is TvUpdate.Step.Idle || now is TvUpdate.Step.Current || now is TvUpdate.Step.Failed) TvUpdate.launch { TvUpdate.check(context, nas) }
+    }
+    // Back from the system screen that allows installing: carry on by itself.
+    LaunchedEffect(step is TvUpdate.Step.Permission) {
+        while (TvUpdate.step.value is TvUpdate.Step.Permission) { delay(1_000); TvUpdate.launch { TvUpdate.resume(context, nas) } }
+    }
+    val both = link.hasBothRoutes
+    val items = buildList {
+        add(Item.Server); add(Item.Favorites); add(Item.Sound); add(Item.HomeQuality)
+        if (both) add(Item.AwayQuality)
+        add(Item.Screen); add(Item.Update); add(Item.About)
+    }
+    fun value(item: Item): String = when (item) {
+        Item.Server -> if (link.server.web) "在外" else "在家直连"
+        Item.Favorites -> favorites?.let { "${it.count} 首" } ?: if (busy) "读取中" else ""
+        Item.Sound -> eqPreset(sound).label
+        Item.HomeQuality -> qualityName(if (both) link.homeKbps else link.activeKbps)
+        Item.AwayQuality -> qualityName(link.awayKbps)
+        Item.Screen -> if (awake) "播放时不进" else "按系统设置"
+        Item.Update -> when (val s = step) {
+            is TvUpdate.Step.Available -> "有新版 ${s.version}"
+            is TvUpdate.Step.Current -> "已是最新"
+            is TvUpdate.Step.Failed -> "没检查成"
+            TvUpdate.Step.Idle, TvUpdate.Step.Checking -> "检查中"
+            else -> "更新中"
         }
-        Column(Modifier.weight(.9f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(horizontal = 8.dp).padding(top = 4.dp, bottom = 36.dp), verticalArrangement = Arrangement.spacedBy(gap)) {
-            Box(Modifier.height(if (short) 30.dp else 40.dp))
-            StageTile(Modifier.fillMaxWidth().height(if (short) 64.dp else 80.dp), enabled = favorites != null, onClick = { favorites?.let(open) }) {
-                Box(Modifier.fillMaxSize()) {
-                    FavoriteBackdrop(Modifier.fillMaxSize())
-                    Row(Modifier.fillMaxSize().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        FavoriteHeart(Modifier.size(if (short) 44.dp else 54.dp))
-                        Text("我喜欢的音乐", Modifier.weight(1f), color = Ink, fontSize = if (short) 16.sp else 19.sp, fontWeight = FontWeight.SemiBold)
-                        Text(favorites?.let { "${it.count} 首" } ?: if (busy) "读取中" else "", color = Ink.copy(alpha = .76f), fontSize = 13.sp)
+        Item.About -> version
+    }
+    fun title(item: Item): String = when (item) {
+        Item.Server -> link.server.name
+        Item.Favorites -> "我喜欢的音乐"
+        Item.Sound -> "音效"
+        Item.HomeQuality -> if (both) "音质 · 在家" else "音质"
+        Item.AwayQuality -> "音质 · 在外"
+        Item.Screen -> "屏保"
+        Item.Update -> "应用更新"
+        Item.About -> "关于"
+    }
+    val group = mapOf(Item.Server to "曲库", Item.Sound to "播放", Item.Update to "这台电视")
+    Row(Modifier.fillMaxSize().padding(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(if (short) 28.dp else 48.dp)) {
+        Column(Modifier.weight(.92f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(top = 4.dp, bottom = 36.dp)) {
+            Text("设置", color = Ink, fontFamily = FontFamily.SansSerif, fontSize = if (short) 26.sp else 34.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 14.dp, bottom = if (short) 6.dp else 12.dp))
+            items.forEach { item ->
+                group[item]?.let { Text(it, color = Muted.copy(alpha = .8f), fontSize = 13.sp, modifier = Modifier.padding(start = 14.dp, top = if (item == Item.Server) 0.dp else 14.dp, bottom = 4.dp)) }
+                SettingRow(title(item), value(item), shown == item, if (item == Item.Server) Modifier.focusRequester(first) else Modifier,
+                    onFocus = { shown = item }) {
+                    when (item) {
+                        Item.Server -> settings()
+                        Item.Favorites -> favorites?.let(open)
+                        else -> {}
                     }
                 }
             }
-            StagePanel(Modifier.fillMaxWidth(), padding = 16.dp) {
-                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        StageIcon(TvGlyph.About, Modifier.size(18.dp), Teal)
-                        Text("关于", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        }
+        // → from the list lands on the option in use, the way the TV's own settings do.
+        val choosing = shown in listOf(Item.Sound, Item.HomeQuality, Item.AwayQuality, Item.Screen)
+        Column(Modifier.weight(1.08f).fillMaxHeight().focusProperties { enter = { if (choosing) current else FocusRequester.Default } }.focusGroup()
+            .verticalScroll(rememberScrollState()).padding(top = if (short) 44.dp else 62.dp, bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            when (shown) {
+                Item.Server -> Detail(link.server.name, "${if (link.server.web) "在外" else "在家直连"} · ${link.server.address.host}") {
+                    Text(if (both) "在家、在外两个地址都已保存，出门会自己换过去。" else "还只有一个地址。加上在外地址，出门也能听。", color = Ink.copy(alpha = .86f), fontSize = 17.sp)
+                    Box(Modifier.height(10.dp))
+                    TvButton("打开连接设置", onClick = settings)
+                }
+                Item.Favorites -> Detail("我喜欢的音乐", favorites?.let { "${it.count} 首" } ?: "") {
+                    TvButton("打开", enabled = favorites != null) { favorites?.let(open) }
+                }
+                Item.Sound -> Detail("音效", "只作用于这台电视。小爱音箱自己解码，收不到这里的音效。") {
+                    EQ_PRESETS.forEach { p -> OptionRow(p.label, p.name == sound, current) { SoundSettings.choose(context, p.name) } }
+                }
+                Item.HomeQuality, Item.AwayQuality -> {
+                    val away = shown == Item.AwayQuality || !both && link.server.web
+                    val chosen = if (away) link.awayKbps else link.homeKbps
+                    Detail(title(shown), "曲库里的歌按这个音质送到电视，从下一首开始。") {
+                        QUALITIES.forEach { (kbps, name) -> OptionRow(name, kbps == chosen, current) { chooseQuality(context, nas, away, kbps) } }
                     }
-                    Text("TrackFerry TV $version · ${TvUpdate.abi}", color = Ink, fontSize = 15.sp)
-                    Text("作者 madrays · MIT 许可开源", color = Muted, fontSize = 14.sp)
-                    Text("github.com/madrays/trackferry", color = Teal, fontSize = 14.sp)
-                    Text("把家里的曲库和在线音源送到电视、手机、音箱和投放设备上。", color = Muted, fontSize = 13.sp)
+                }
+                Item.Screen -> Detail("屏保", "暂停以后，照系统设置的时间进屏保。") {
+                    OptionRow("播放时不进屏保", awake, current) { ScreenSettings.choose(context, true) }
+                    OptionRow("按系统设置", !awake, current) { ScreenSettings.choose(context, false) }
+                }
+                Item.Update -> Detail("应用更新", "当前 $version，新版核对签名后才安装") { UpdateBody(nas, version) }
+                Item.About -> Detail("关于", "") {
+                    Text("TrackFerry TV $version · ${TvUpdate.abi}", color = Ink, fontSize = 18.sp)
+                    Text("作者 madrays · MIT 许可开源", color = Muted, fontSize = 16.sp)
+                    Text("github.com/madrays/trackferry", color = Teal, fontSize = 16.sp)
                 }
             }
         }
@@ -116,56 +180,86 @@ internal fun TvMineScreen(nas: NasConnection, shelf: Shelf?, busy: Boolean, gutt
 }
 
 private val QUALITIES = listOf(0 to "原文件", 320 to "320k", 192 to "192k", 128 to "128k")
+private fun qualityName(kbps: Int) = QUALITIES.firstOrNull { it.first == kbps }?.second ?: "${kbps}k"
 
-/** 曲库歌曲的音质：只有一个地址时一行，在家在外都有时各一行。 */
+private fun chooseQuality(context: android.content.Context, nas: NasConnection, away: Boolean, kbps: Int) {
+    val now = NasPlayback.connection?.takeIf { it.link.token == nas.link.token } ?: return
+    val next = NasConnection(if (away) now.link.copy(awayKbps = kbps) else now.link.copy(homeKbps = kbps))
+    if (next.link == now.link) return
+    NasPlayback.connection = next
+    NasPlayback.relocated.value = next
+    kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { runCatching { TvCredentials(context).save(next.link) } }
+}
+
+/** 一个设置项：名字在左，现在的值在右。右边正显示它的选项时，左边亮一条细线。 */
 @Composable
-private fun QualityPanel(nas: NasConnection) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val link = nas.link
-    fun choose(web: Boolean, kbps: Int) {
-        val now = NasPlayback.connection?.takeIf { it.link.token == link.token } ?: return
-        val next = NasConnection(if (web) now.link.copy(awayKbps = kbps) else now.link.copy(homeKbps = kbps))
-        if (next.link == now.link) return
-        NasPlayback.connection = next
-        NasPlayback.relocated.value = next
-        scope.launch(Dispatchers.IO) { runCatching { TvCredentials(context).save(next.link) } }
-    }
-    StagePanel(Modifier.fillMaxWidth(), padding = 14.dp) {
-        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                StageIcon(TvGlyph.Speaker, Modifier.size(18.dp), Teal)
-                Text("音质", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                Text("从下一首开始", color = Muted, fontSize = 12.sp)
-            }
-            val routes = if (link.hasBothRoutes) listOf(false to "在家", true to "在外") else listOf(link.server.web to "")
-            routes.forEach { (web, label) ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (label.isNotEmpty()) Text(label, color = Muted, fontSize = 14.sp)
-                    QUALITIES.forEach { (kbps, name) ->
-                        PresetChip(name, kbps == if (web) link.awayKbps else link.homeKbps, Modifier.weight(1f)) { choose(web, kbps) }
-                    }
-                }
+private fun SettingRow(title: String, value: String, shown: Boolean, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    StageTile(modifier.fillMaxWidth().height(58.dp).onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() }, quiet = true, onClick = onClick) {
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(3.dp).height(24.dp).clip(RoundedCornerShape(2.dp)).background(if (shown && !focused) Teal else Color.Transparent))
+            Row(Modifier.weight(1f).padding(horizontal = 11.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                FitText(title, Modifier.weight(1f), color = Ink, fontSize = 19.sp, fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Medium)
+                Text(value, color = if (focused) Ink.copy(alpha = .86f) else Muted, fontSize = 16.sp, maxLines = 1)
             }
         }
     }
 }
 
+/** 右边：这一项的名字、一句说明，下面是选项。 */
 @Composable
-private fun ScreenPanel() {
+private fun Detail(title: String, about: String, content: @Composable () -> Unit) {
+    Text(title, color = Ink, fontSize = 26.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 14.dp))
+    if (about.isNotBlank()) Text(about, color = Muted, fontSize = 15.sp, modifier = Modifier.padding(start = 14.dp, bottom = 10.dp))
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) { content() }
+}
+
+/** 一个选项：用中的打勾。 */
+@Composable
+private fun OptionRow(label: String, chosen: Boolean, focus: FocusRequester, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    StageTile((if (chosen) Modifier.focusRequester(focus) else Modifier).fillMaxWidth().height(54.dp).onFocusChanged { focused = it.isFocused }, quiet = true, onClick = onClick) {
+        Row(Modifier.fillMaxSize().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f), color = if (chosen) Ink else Ink.copy(alpha = .78f), fontSize = 18.sp,
+                fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal)
+            if (chosen) Tick(if (focused) Ink else Teal)
+        }
+    }
+}
+
+/** 应用更新：现在到哪一步，下载时的进度，和该按的那个按钮。 */
+@Composable
+private fun UpdateBody(nas: NasConnection, version: String) {
     val context = LocalContext.current
-    val awake by ScreenSettings.awake.collectAsState()
-    StagePanel(Modifier.fillMaxWidth(), padding = 14.dp) {
-        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                StageIcon(TvGlyph.Lyrics, Modifier.size(18.dp), Teal)
-                Text("屏保", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                Text("暂停后照系统的时间进屏保", color = Muted, fontSize = 12.sp)
+    val step by TvUpdate.step.collectAsState()
+    Column(Modifier.padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        fun pct(done: Long, total: Long) = if (total > 0) " ${(done * 100 / total).coerceIn(0, 100)}%" else ""
+        val (line, fraction) = when (val s = step) {
+            TvUpdate.Step.Idle, TvUpdate.Step.Checking -> "正在问服务器有没有新版…" to null
+            is TvUpdate.Step.Current -> (if (s.version == version) "已是最新版" else "已是最新版（服务器 ${s.version}）") to null
+            is TvUpdate.Step.Available -> "服务器已经是 ${s.version}，这台电视可以跟上${if (s.size > 0) "（${s.size / 1_048_576 + 1} MB）" else ""}" to null
+            is TvUpdate.Step.Preparing -> "服务器正在取 ${s.version} 并核对签名${pct(s.done, s.total)}" to s.total.takeIf { it > 0 }?.let { s.done.toFloat() / it }
+            is TvUpdate.Step.Downloading -> "正在下载 ${s.version}${pct(s.done, s.total)}" to s.total.takeIf { it > 0 }?.let { s.done.toFloat() / it }
+            is TvUpdate.Step.Installing -> "已交给系统安装，按屏幕上的提示确认" to 1f
+            is TvUpdate.Step.Permission -> "要先允许 TrackFerry 安装应用，允许后会自己接着装" to null
+            is TvUpdate.Step.Failed -> s.message to null
+        }
+        Text(line, color = if (step is TvUpdate.Step.Failed) Accent else Ink.copy(alpha = .9f), fontSize = 17.sp)
+        if (fraction != null) {
+            val shown = remember { mutableLongStateOf(0) }
+            shown.longValue = (fraction.coerceIn(0f, 1f) * 1000).toLong()
+            FishTrack(shown, 1000, Modifier.fillMaxWidth(), fish = 22.dp)
+        }
+        when (val s = step) {
+            is TvUpdate.Step.Available -> TvButton("更新到 ${s.version}", primary = true) { TvUpdate.launch { TvUpdate.install(context, nas) } }
+            is TvUpdate.Step.Permission -> TvButton("去允许", primary = true) {
+                if (!TvUpdate.askPermission(context)) Toast.makeText(context, "请在系统设置的“安装未知应用”里允许 TrackFerry", Toast.LENGTH_LONG).show()
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PresetChip("播放时不进屏保", awake, Modifier.weight(1f)) { ScreenSettings.choose(context, true) }
-                PresetChip("按系统设置", !awake, Modifier.weight(1f)) { ScreenSettings.choose(context, false) }
+            is TvUpdate.Step.Failed -> TvButton("重试", primary = true) {
+                TvUpdate.launch { if (s.version.isNotEmpty()) TvUpdate.install(context, nas) else TvUpdate.check(context, nas) }
             }
+            is TvUpdate.Step.Current -> TvButton("再检查一次") { TvUpdate.launch { TvUpdate.check(context, nas) } }
+            else -> {}
         }
     }
 }
@@ -206,60 +300,6 @@ private fun PresetChip(label: String, chosen: Boolean, modifier: Modifier, onCli
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
             if (chosen) Box(Modifier.size(7.dp).clip(CircleShape).background(if (focused) Backdrop else FishLow))
             Text(label, fontSize = 15.sp, fontWeight = if (chosen) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
-        }
-    }
-}
-
-@Composable
-private fun UpdatePanel(nas: NasConnection, version: String, short: Boolean) {
-    val context = LocalContext.current
-    val step by TvUpdate.step.collectAsState()
-    LaunchedEffect(nas) {
-        val now = TvUpdate.step.value
-        if (now is TvUpdate.Step.Idle || now is TvUpdate.Step.Current || now is TvUpdate.Step.Failed) TvUpdate.launch { TvUpdate.check(context, nas) }
-    }
-    // Back from the system screen that allows installing: carry on by itself.
-    LaunchedEffect(step is TvUpdate.Step.Permission) {
-        while (TvUpdate.step.value is TvUpdate.Step.Permission) { delay(1_000); TvUpdate.launch { TvUpdate.resume(context, nas) } }
-    }
-    StagePanel(Modifier.fillMaxWidth(), padding = 14.dp) {
-        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                StageIcon(TvGlyph.Settings, Modifier.size(18.dp), Teal)
-                Text("应用更新", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                Text("当前 $version", color = Muted, fontSize = 12.sp)
-            }
-            fun pct(done: Long, total: Long) = if (total > 0) " ${(done * 100 / total).coerceIn(0, 100)}%" else ""
-            val (line, fraction) = when (val s = step) {
-                TvUpdate.Step.Idle, TvUpdate.Step.Checking -> "正在问服务器有没有新版…" to null
-                is TvUpdate.Step.Current -> (if (s.version == version) "已是最新版" else "已是最新版（服务器 ${s.version}）") to null
-                is TvUpdate.Step.Available -> "服务器已经是 ${s.version}，这台电视可以跟上${if (s.size > 0) "（${s.size / 1_048_576 + 1} MB）" else ""}" to null
-                is TvUpdate.Step.Preparing -> "服务器正在取 ${s.version} 并核对签名${pct(s.done, s.total)}" to s.total.takeIf { it > 0 }?.let { s.done.toFloat() / it }
-                is TvUpdate.Step.Downloading -> "正在下载 ${s.version}${pct(s.done, s.total)}" to s.total.takeIf { it > 0 }?.let { s.done.toFloat() / it }
-                is TvUpdate.Step.Installing -> "已交给系统安装，按屏幕上的提示确认" to 1f
-                is TvUpdate.Step.Permission -> "要先允许 TrackFerry 安装应用，允许后会自己接着装" to null
-                is TvUpdate.Step.Failed -> s.message to null
-            }
-            Text(line, color = if (step is TvUpdate.Step.Failed) Accent else Ink.copy(alpha = .86f), fontSize = 14.sp)
-            if (fraction != null) {
-                val shown = remember { mutableLongStateOf(0) }
-                shown.longValue = (fraction.coerceIn(0f, 1f) * 1000).toLong()
-                FishTrack(shown, 1000, Modifier.fillMaxWidth(), fish = 22.dp)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                when (val s = step) {
-                    is TvUpdate.Step.Available -> TvButton("更新到 ${s.version}", primary = true) { TvUpdate.launch { TvUpdate.install(context, nas) } }
-                    is TvUpdate.Step.Permission -> TvButton("去允许", primary = true) {
-                        if (!TvUpdate.askPermission(context)) Toast.makeText(context, "请在系统设置的“安装未知应用”里允许 TrackFerry", Toast.LENGTH_LONG).show()
-                    }
-                    is TvUpdate.Step.Failed -> TvButton("重试", primary = true) {
-                        TvUpdate.launch { if (s.version.isNotEmpty()) TvUpdate.install(context, nas) else TvUpdate.check(context, nas) }
-                    }
-                    is TvUpdate.Step.Current -> TvButton("再检查一次") { TvUpdate.launch { TvUpdate.check(context, nas) } }
-                    else -> {}
-                }
-            }
-            if (!short) Text("新版签名核对通过后才安装", color = Muted, fontSize = 12.sp)
         }
     }
 }

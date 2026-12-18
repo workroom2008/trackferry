@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"trackferry/internal/config"
 	"unicode/utf8"
 
 	"github.com/grandcat/zeroconf"
@@ -34,7 +35,7 @@ func listenTV(address, private string, st *store.Store, log *slog.Logger) *tvLis
 	if address == "off" || address == "" {
 		return nil
 	}
-	ln, err := net.Listen("tcp", address)
+	ln, err := net.Listen(config.ListenNetwork(address), address)
 	if err != nil {
 		log.Warn("电视　未能打开连接端口", "原因", err)
 		return nil

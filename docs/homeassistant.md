@@ -1,12 +1,15 @@
 # 接入 Home Assistant
 
-TrackFerry 可以把每台音箱的真实状态实时给 Home Assistant：在放什么、放到哪、歌词、封面、主色、谁说了什么口令，并接受播放控制。默认关闭。
+TrackFerry 可以把每台音箱的真实状态实时给 Home Assistant：在放什么、放到哪、歌词、封面、主色、谁说了什么口令，并能从 Home Assistant 点歌、翻曲库、播报和控制播放。默认关闭。
 
 ## 打开
 
 1. “设置 → 设备与安全 → Home Assistant”打开开关，点“生成令牌”。令牌只显示一次。
 2. 按下面的步骤装好集成，在“设置 → 设备与服务 → 添加集成”里选 TrackFerry，填服务地址（与管理页相同，默认 `http://<NAS 地址>:18561`）和令牌。
-3. 逐台确认对应的已有音箱。能认出来的已填好，选好后实体归到那台音箱的设备下；留空则单独建一台。以后可以在集成的选项里改。
+3. 勾选要接入的音箱。不想要的取消勾选，就不会为它建设备和实体。只有一台时没有这一步。
+4. 逐台确认对应的已有音箱，能认出来的已填好。选好后，TrackFerry 的实体放在那台音箱原来的设备下面，**集成页不会再列出一台新设备**，到那台音箱的设备页看；留空则单独建一台设备。
+
+以后想换，在集成的“配置”里改：取消勾选的音箱，已有的实体和设备会一并删掉；再勾上就会回来。
 
 ## 安装集成
 
@@ -15,11 +18,87 @@ TrackFerry 可以把每台音箱的真实状态实时给 Home Assistant：在放
 - **HACS**：右上角菜单 → 自定义存储库，填 `https://github.com/madrays/trackferry`，类别选“集成”，下载后重启 Home Assistant。
 - **手动**：下载 Release 里的 `trackferry-homeassistant.zip`，解压到 Home Assistant 的配置目录，使 `custom_components/trackferry` 就位，然后重启。
 
-每台音箱有一个媒体播放器（歌曲、封面、进度、播放、暂停、停止、音量）和一个唤醒按钮。口令、歌名和进度不写入 Home Assistant 的历史记录。
+集成 0.4.0 起，点歌、翻曲库、播报和念话需要同批或更新的 TrackFerry。旧服务端照常能用，只是没有这些功能。
+
+## 卡片
+
+集成 0.4.0 起自带一张 TrackFerry 卡片，装好就能在仪表盘里添加，不用手动加资源：
+
+```yaml
+type: custom:trackferry-card
+```
+
+一张卡片管所有音箱：正在放的歌、歌词、拖进度、上下首、播放方式、音量；翻曲库点歌或排到下一首；搜索曲库和在线音源；打字让音箱念出来。手机上是上下排列，宽屏变成左右两栏，深浅色跟随 Home Assistant。配置项见 [在 Home Assistant 里自由发挥](homeassistant-custom.md#trackferry-卡片)。
+
+## 能做什么
+
+每台音箱有三个实体：
+
+| 实体 | 作用 |
+| --- | --- |
+| 媒体播放器 | 歌曲、封面、进度；播放、暂停、停止、上下首、拖动进度、音量、静音、随机、循环；浏览媒体、搜索、点歌、播报 |
+| 通知 | 用音箱自己的声音念一句话，最多 300 字 |
+| 唤醒按钮 | 唤醒小爱，等你说话；型号不支持时不可用 |
+
+口令、歌名和进度不写入 Home Assistant 的历史记录。
+
+**翻曲库**：在媒体播放器上点“浏览媒体”，有收藏、歌单、专辑、歌手、最近加入的歌、榜单和随机播放，也能搜索曲库和在线音源。Home Assistant 自己的媒体文件也在这里。
+
+**点歌**：`media_content_id` 直接写歌名，或一句点歌的话。
+
+```yaml
+- action: media_player.play_media
+  target:
+    entity_id: media_player.ke_ting_music
+  data:
+    media_content_type: music   # 也可以是 playlist、album、artist，这时写它的名字
+    media_content_id: 播放示例歌手的歌
+```
+
+加 `enqueue: next` 排到下一首，`enqueue: add` 排到最后，只对单曲有效。`media_content_id` 也可以是音频网址，会像放歌一样从头播到尾。
+
+**播报**：加 `announce: true`，或直接用“文字转语音”。正在放的歌先停下，播完接着放。文字转语音和媒体源由 Home Assistant 取来再交给 TrackFerry；别的网址由 TrackFerry 按“允许的内网地址”去取。最大 8 MB、3 分钟。MP3 和 WAV 可以直接播，其他格式要用带 ffmpeg 的 TrackFerry 镜像。
+
+```yaml
+- action: media_player.play_media
+  target:
+    entity_id: media_player.ke_ting_music
+  data:
+    media_content_type: music
+    media_content_id: media-source://media_source/local/ding.mp3
+    announce: true
+    extra:
+      volume: 40   # 可选，只对这一次有效
+```
+
+**念一句话**：
+
+```yaml
+- action: notify.send_message
+  target:
+    entity_id: notify.ke_ting_say
+  data:
+    message: 快递到了
+```
+
+## 让 Music Assistant 用上小爱音箱
+
+Music Assistant 只会列出支持“播放媒体”（`play_media`）的播放器。小爱音箱原有的实体没有这项能力时就不会出现，所以要选 TrackFerry 建的那个媒体播放器。
+
+1. 按上面的步骤把集成装好或更新到 0.4.0，确认音箱在线。
+2. 在 Music Assistant 的“设置 → 提供方”里添加“Home Assistant”，再添加“Home Assistant 播放器”（Home Assistant MediaPlayers）。
+3. 在它的配置里勾选 TrackFerry 的那台音箱，保存。只勾 TrackFerry 的，别把同一台音箱的其他实体也勾上。
+
+TrackFerry 要能打开 Music Assistant 给出的音频地址（默认端口 8097）：
+
+- Home Assistant 和 Music Assistant 在同一台机器上：一般不用设置。
+- 不在同一台，或集成是通过反向代理连 TrackFerry 的：在“设置 → 设备与安全 → 推送音频 → 允许的内网地址”里加上 Music Assistant 的地址，如 `192.168.1.10:8097`。不用打开推送音频。
+
+提示“这是内网地址”时，就是要加这一条。Music Assistant 把一串歌连成一条音频送来，所以小爱说“下一首”换不了它的歌，请在 Music Assistant 里切。这条路线目前只用虚构服务测试过，实际音箱的表现因型号而异。
 
 ## 令牌和范围
 
-令牌只能用于 `/api/ha/` 下的接口，不能登录管理页。换新令牌或关闭开关时，已有连接立即断开。关闭时这些接口一律返回 404。
+令牌只能用于 `/api/ha/` 下的接口，不能登录管理页。它已经包含点歌和播报，不用再要一个推送音频的令牌；推送音频里的免打扰时段、音量上限和音箱范围也只管推送令牌，管不到这里，共用的只有“允许的内网地址”。换新令牌或关闭开关时，已有连接立即断开。关闭时这些接口一律返回 404。
 
 只有设为“观察”或“接管”的音箱会给出状态、接受控制；“不接入”的音箱只列出名字，`state` 为 `off`。
 
@@ -34,6 +113,12 @@ TrackFerry 可以把每台音箱的真实状态实时给 Home Assistant：在放
 | `GET /api/ha/cover/{id}?size=160\|600\|1024` | 封面，默认 600。实际地址取 `cover` 字段 |
 | `GET /api/ha/lyrics/{track_id}` | 歌词。实际地址取 `lyrics` 字段 |
 | `POST /api/ha/speakers/{speaker_id}/control` | 控制 |
+| `GET /api/ha/browse?id=` | 翻曲库，`id` 留空是最上层 |
+| `GET /api/ha/search?q=&online=1` | 搜索；`online=1` 同时搜在线音源 |
+| `POST /api/ha/speakers/{speaker_id}/play` | 点歌，或播一个音频网址 |
+| `POST /api/ha/speakers/{speaker_id}/say` | 用音箱自己的声音念一句话，`{"text": "…"}`，300 字以内，成功 204 |
+| `POST /api/ha/announce?device=&volume=` | 播报，请求体是音频本身 |
+| `GET·DELETE /api/ha/announce/{id}` | 看播报进度，或取消 |
 
 状态码：401 令牌不对；404 开关没开，或没有这个对象；错误体为 `{"error": "代号", "message": "说明"}`。
 
@@ -106,7 +191,7 @@ TrackFerry 可以把每台音箱的真实状态实时给 Home Assistant：在放
 | --- | --- |
 | `speaker_id` · `miot_did` | TrackFerry 的编号，稳定不变；米家的 did，可用来和小米集成对应 |
 | `model` · `mode` · `online` | 型号；`takeover`、`observe`、`off`；上次同步时是否在线 |
-| `controls` | 这台音箱能用的操作 |
+| `controls` | 这台音箱现在能用的操作：下面“控制”里的各项，以及 `media` 点歌、`announce` 播报、`say` 念话 |
 | `state` | `playing`、`paused`、`idle`、`off` |
 | `activity` | `starting` 正在起播，`talking` 有人在和小爱说话，`resuming` 正在续播，其余为 null |
 | `source_kind` | `trackferry` 我们放的，`xiaoai` 小爱自己放的，`unknown` 分不出，没有在放为 null |
@@ -114,6 +199,7 @@ TrackFerry 可以把每台音箱的真实状态实时给 Home Assistant：在放
 | `play_id` | 一次播放的编号。同一首歌再放一遍也会变 |
 | `title` · `artist` · `album` · `track_id` | 只有我们放的才有；小爱自己放的为 null，不猜 |
 | `duration_ms` · `position_ms` · `position_updated_at` · `playback_rate` | 当前进度 = `position_ms` + （现在 − `position_updated_at`）× `playback_rate` |
+| `play_mode` · `queue` | 播放方式 `loop`、`shuffle`、`one`、`order`；正在放的列表 `{"name", "at", "total"}`，没有为 null |
 | `volume` · `muted` | 起播时的短暂静音不算，给的是听的人设定的音量 |
 | `cover` · `cover_version` · `cover_colors` | 没有封面的歌为 null；`cover_version` 变了才需要重新取；主色最多 3 个，稍后补发，也可能为空 |
 | `lyrics` | 曲库里的歌才有地址，歌词本身可能为空 |
@@ -141,11 +227,42 @@ TrackFerry 可以把每台音箱的真实状态实时给 Home Assistant：在放
 | --- | --- |
 | `play` · `pause` · `stop` | 播放、暂停、停止。暂停或停止后，歌不会自己续上 |
 | `next` · `previous` | 下一首、上一首。TrackFerry 没有在放歌时返回 409 |
-| `mode` | 另带 `"mode"`：`loop` 顺序循环、`shuffle` 随机、`one` 单曲循环 |
+| `mode` | 另带 `"mode"`：`loop` 顺序循环、`shuffle` 随机、`one` 单曲循环、`order` 放完就停 |
+| `seek` | 另带 `"position"`（毫秒），可带 `"run_id"`（`play_id`），歌已经换了就返回 409 |
 | `volume` | 0 到 100。正在短暂静音时，恢复到这个音量 |
 | `wake` | 唤醒小爱，等你说话；只有 `controls` 里有 `wake` 的型号支持 |
 
 成功返回 204。400 参数不对，404 没有这台音箱，409 没有接入或型号不支持，502 音箱没有照做。
+
+### 曲库
+
+```json
+{"id": "album:示例", "kind": "album", "title": "示例专辑", "subtitle": "示例歌手", "cover": "/api/ha/cover/c1",
+ "can_play": true, "can_open": true, "total": 12,
+ "children": [{"id": "album:示例?track=7", "kind": "track", "title": "示例歌曲甲", "can_play": true, "can_open": false}]}
+```
+
+`kind` 为 `root`、`folder`、`playlist`、`album`、`artist`、`track`。`id` 原样传回即可，不要自己拼。一页最多 1000 行，`total` 是实际数量。搜索返回 `{"results": […]}`，每一项的写法相同。
+
+### 点歌
+
+`id`（曲库里的一项）、`text`（歌名或一句点歌的话，100 字以内）、`url`（音频网址，可带 `title`）写且只写一个。点某个列表里的歌，会从它开始接着放。`"next": true` 或 `"last": true` 只对单曲的 `id` 有效。
+
+开始播放返回 202；排队返回 200 和 `{"queued": true}`。`url` 返回 `{"targets": [{"device_id", "name", "run_id", "error"}]}`，`run_id` 就是之后状态里的 `play_id`。错误：400 写法不对，403 `private_address` 是没有允许的内网地址，409 没找到或没有接入，502 没有播成。
+
+音频地址的规则与推送音频相同：本机和链路本地地址一律拒绝，局域网地址要先允许。例外是发来请求的那台机器自己的地址，不用填；请求经过反向代理时没有这个例外。
+
+### 播报
+
+`device` 可以重复写多台，`volume` 只对这一次有效。返回 202 和任务，用 `id` 查进度。
+
+播网址、播报和念话合计每分钟最多 30 次，超过返回 429。
+
+### 给卡片用的命令
+
+集成另有三条 WebSocket 命令，供自制卡片使用，令牌不会到浏览器：`trackferry/speakers` 列出音箱与对应实体，`trackferry/lyrics`（带 `entity_id`）取歌词，`trackferry/set_play_mode`（带 `entity_id` 和 `mode`）改播放方式，`mode` 同上面的“控制”。
+
+卡片配置、实体属性、动作、自动化和自制卡片的完整说明见 [在 Home Assistant 里自由发挥](homeassistant-custom.md)。
 
 ## 时钟
 

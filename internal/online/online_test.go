@@ -1,13 +1,17 @@
 package online
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -212,4 +216,235 @@ func TestLatinAliasYieldsToFullNameElsewhere(t *testing.T) {
 	if onlyFullNames(hits, func(int) { t.Fatal("没有全名时应保留简称") }); len(hits[0]) != 1 {
 		t.Fatal(hits)
 	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type streamStubSource struct {
+	name      string
+	candidate Candidate
+	audioURL  string
+}
+
+func (s *streamStubSource) Name() string { return s.name }
+
+func (s *streamStubSource) Search(context.Context, string) ([]Candidate, error) {
+	return []Candidate{s.candidate}, nil
+}
+
+func (s *streamStubSource) Resolve(context.Context, Candidate) (string, error) {
+	return s.audioURL, nil
+}
+
+func fakeMP3Payload(size int) []byte {
+	b := make([]byte, size)
+	for i := 0; i+417 <= len(b); i += 417 {
+		copy(b[i:], []byte{0xff, 0xfb, 0x90, 0})
+	}
+	return b
+}
+
+func serveAudioRange(req *http.Request, payload []byte) *http.Response {
+	start, end := 0, len(payload)-1
+	status := http.StatusOK
+	if rng := req.Header.Get("Range"); strings.HasPrefix(rng, "bytes=") {
+		if a, b, ok := strings.Cut(strings.TrimPrefix(rng, "bytes="), "-"); ok {
+			if v, err := strconv.Atoi(a); err == nil && v >= 0 && v < len(payload) {
+				start = v
+			}
+			if v, err := strconv.Atoi(b); err == nil && v >= start && v < len(payload) {
+				end = v
+			}
+			status = http.StatusPartialContent
+		}
+	}
+	slice := payload[start : end+1]
+	hdr := make(http.Header)
+	hdr.Set("Content-Type", "audio/mpeg")
+	hdr.Set("Content-Length", strconv.Itoa(len(slice)))
+	if status == http.StatusPartialContent {
+		hdr.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+	}
+	return &http.Response{
+		StatusCode:    status,
+		Header:        hdr,
+		ContentLength: int64(len(slice)),
+		Body:          io.NopCloser(bytes.NewReader(slice)),
+		Request:       req,
+	}
+}
+
+func TestApplyStreamHeadersNetease(t *testing.T) {
+	wantNetease := []string{
+		"https://m801.music.126.net/demo.mp3",
+		"https://m7.music.126.net/demo.mp3",
+		"https://M701.MUSIC.126.NET/demo.mp3",
+		"https://music.126.net/demo.mp3",
+		"https://music.163.com/song/media/outer/url",
+		"https://interface.music.163.com/eapi/song",
+	}
+	for _, raw := range wantNetease {
+		req, err := http.NewRequest(http.MethodGet, raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		applyStreamHeaders(req)
+		if got := req.Header.Get("Referer"); got != "https://music.163.com/" {
+			t.Fatalf("%s: got Referer %q, want %q", raw, got, "https://music.163.com/")
+		}
+	}
+
+	nonNetease := []string{
+		"https://sycdn.kuwo.cn/demo.mp3",
+		"https://fs.open.kugou.com/demo.mp3",
+		"https://evilmusic.126.net/demo.mp3",
+		"http://127.0.0.1/demo.mp3",
+	}
+	for _, raw := range nonNetease {
+		req, err := http.NewRequest(http.MethodGet, raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		applyStreamHeaders(req)
+		if got := req.Header.Get("Referer"); got != "" {
+			t.Fatalf("%s: unexpected Referer %q", raw, got)
+		}
+	}
+}
+
+func TestNeteaseStreamProbeAndOpenSetsReferer(t *testing.T) {
+	payload := fakeMP3Payload(full)
+
+	t.Run("netease direct", func(t *testing.T) {
+		var refs []string
+		var mu sync.Mutex
+		client := &http.Client{
+			CheckRedirect: redirects,
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				ref := req.Header.Get("Referer")
+				mu.Lock()
+				refs = append(refs, ref)
+				mu.Unlock()
+				if ref != "https://music.163.com/" {
+					hdr := make(http.Header)
+					hdr.Set("Content-Type", "audio/mpeg")
+					return &http.Response{StatusCode: http.StatusForbidden, Header: hdr, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+				}
+				return serveAudioRange(req, payload), nil
+			}),
+		}
+		svc := New(slog.New(slog.DiscardHandler), client, &streamStubSource{
+			name:      "netease",
+			candidate: Candidate{Source: "netease", ID: "101", Title: "示例歌曲", Artist: "示例歌手", Duration: 200 * time.Second},
+			audioURL:  "https://m801.music.126.net/demo.mp3",
+		})
+		f, outs := svc.Find(context.Background(), []Reading{{Title: "示例歌曲", Artist: "示例歌手"}}, "")
+		if f == nil || len(outs) != 1 || outs[0].State != StateHit {
+			t.Fatalf("Find failed: found=%v outs=%+v", f != nil, outs)
+		}
+		resp, err := svc.Opener(f)(context.Background(), "bytes=100-199")
+		if err != nil {
+			t.Fatalf("Opener failed: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusPartialContent || resp.ContentLength != 100 {
+			t.Fatalf("unexpected resp: status=%d len=%d", resp.StatusCode, resp.ContentLength)
+		}
+		if len(refs) < 2 {
+			t.Fatalf("expected at least 2 requests, got %d", len(refs))
+		}
+		for i, ref := range refs {
+			if ref != "https://music.163.com/" {
+				t.Fatalf("request %d: got Referer %q", i, ref)
+			}
+		}
+	})
+
+	t.Run("netease https to http redirect", func(t *testing.T) {
+		type hop struct {
+			url string
+			ref string
+		}
+		var hops []hop
+		var mu sync.Mutex
+		client := &http.Client{
+			CheckRedirect: redirects,
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				mu.Lock()
+				hops = append(hops, hop{req.URL.String(), req.Header.Get("Referer")})
+				mu.Unlock()
+				if req.URL.Host == "m8.music.126.net" {
+					hdr := make(http.Header)
+					hdr.Set("Location", "http://m801.music.126.net/demo.mp3")
+					return &http.Response{StatusCode: http.StatusFound, Header: hdr, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+				}
+				if req.Header.Get("Referer") != "https://music.163.com/" {
+					hdr := make(http.Header)
+					hdr.Set("Content-Type", "audio/mpeg")
+					return &http.Response{StatusCode: http.StatusForbidden, Header: hdr, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+				}
+				return serveAudioRange(req, payload), nil
+			}),
+		}
+		svc := New(slog.New(slog.DiscardHandler), client, &streamStubSource{
+			name:      "netease",
+			candidate: Candidate{Source: "netease", ID: "102", Title: "示例歌曲", Artist: "示例歌手", Duration: 200 * time.Second},
+			audioURL:  "https://m8.music.126.net/old.mp3",
+		})
+		f, outs := svc.Find(context.Background(), []Reading{{Title: "示例歌曲", Artist: "示例歌手"}}, "")
+		if f == nil || len(outs) != 1 || outs[0].State != StateHit {
+			t.Fatalf("Find failed: found=%v outs=%+v", f != nil, outs)
+		}
+		resp, err := svc.Opener(f)(context.Background(), "bytes=100-199")
+		if err != nil {
+			t.Fatalf("Opener failed: %v", err)
+		}
+		resp.Body.Close()
+		if len(hops) != 4 {
+			t.Fatalf("expected 4 hops (2x redirect), got %+v", hops)
+		}
+		for i, h := range hops {
+			if h.ref != "https://music.163.com/" {
+				t.Fatalf("hop %d (%s): got Referer %q", i, h.url, h.ref)
+			}
+		}
+	})
+
+	t.Run("non-netease host isolation", func(t *testing.T) {
+		var refs []string
+		var mu sync.Mutex
+		client := &http.Client{
+			CheckRedirect: redirects,
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				mu.Lock()
+				refs = append(refs, req.Header.Get("Referer"))
+				mu.Unlock()
+				return serveAudioRange(req, payload), nil
+			}),
+		}
+		svc := New(slog.New(slog.DiscardHandler), client, &streamStubSource{
+			name:      "kuwo",
+			candidate: Candidate{Source: "kuwo", ID: "201", Title: "示例歌曲", Artist: "示例歌手", Duration: 200 * time.Second},
+			audioURL:  "https://sycdn.kuwo.cn/demo.mp3",
+		})
+		f, outs := svc.Find(context.Background(), []Reading{{Title: "示例歌曲", Artist: "示例歌手"}}, "")
+		if f == nil || len(outs) != 1 || outs[0].State != StateHit {
+			t.Fatalf("Find failed: found=%v outs=%+v", f != nil, outs)
+		}
+		resp, err := svc.Opener(f)(context.Background(), "bytes=100-199")
+		if err != nil {
+			t.Fatalf("Opener failed: %v", err)
+		}
+		resp.Body.Close()
+		if len(refs) < 2 {
+			t.Fatalf("expected at least 2 requests, got %d", len(refs))
+		}
+		for i, ref := range refs {
+			if ref != "" {
+				t.Fatalf("request %d: unexpected Referer %q", i, ref)
+			}
+		}
+	})
 }

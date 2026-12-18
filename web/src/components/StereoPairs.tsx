@@ -105,7 +105,6 @@ export function StereoPairsSection({
         <div className="stereo-title-group">
           <div className="stereo-title-row">
             <h2>立体声组合</h2>
-            <span className="stereo-exp">实验性</span>
           </div>
           <p className="stereo-sub">
             仅用于已在米家 / 小爱音箱 App 组成原生立体声的两台音箱（不做双推）。组合后逐条试听，只有亲耳确认满意的方案才会启用。
@@ -446,7 +445,6 @@ function StereoLabSheet({
   return (
     <Sheet title={initial ? `立体声测试 · ${initial.name}` : '新建立体声组合'} onClose={onClose} className="stereo-sheet">
       <div className="stereo-banner">
-        <span className="stereo-exp">实验性</span>
         <p>
           仅用于<strong>已在米家 / 小爱音箱 App 组成原生立体声</strong>的两台音箱（不做双推）。请逐条试听，亲耳听到双边出声后再点「满意，启用这个方案」。
         </p>

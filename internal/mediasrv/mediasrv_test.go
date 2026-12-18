@@ -196,6 +196,8 @@ func (f *fakeJellyfin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		io.WriteString(w, "{}")
+	case r.Method == http.MethodDelete && r.URL.Path == "/Items/pl1":
+		w.WriteHeader(http.StatusNoContent)
 	case strings.HasPrefix(r.URL.Path, "/Audio/") && strings.HasSuffix(r.URL.Path, "/stream"):
 		w.Header().Set("Content-Type", "audio/flac")
 		io.WriteString(w, "fLaC")
@@ -267,6 +269,9 @@ func TestEmby(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(f.calls, "\n"), "POST /Users/u1/FavoriteItems/s1/Delete") {
 		t.Fatal(f.calls)
+	}
+	if err := e.DeletePlaylist(ctx, "pl1"); err != nil || !strings.Contains(strings.Join(f.calls, "\n"), "DELETE /Items/pl1") {
+		t.Fatal("delete playlist:", err, f.calls)
 	}
 	if text, err := e.Lyrics(ctx, "s1"); err != nil || text != "" {
 		t.Fatal(text, err)

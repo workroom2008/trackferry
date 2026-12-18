@@ -180,7 +180,12 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
             if (experience) req.Headers.Add("X-TrackFerry-Experience", "1");
             using (req)
             {
-                if (payload is not null)
+                if (payload is byte[] wav)
+                {
+                    req.Content = new ByteArrayContent(wav);
+                    req.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("audio/wav");
+                }
+                else if (payload is not null)
                 {
                     var json = payload is string raw ? raw : JsonSerializer.Serialize(payload);
                     req.Content = new StringContent(json, Encoding.UTF8, "application/json");
@@ -4171,6 +4176,9 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
     public Task<ApiActionResult> SetMemberAlarmsAsync(long userId, IEnumerable<string> ids, CancellationToken ct = default)
         => SendJsonAsync(HttpMethod.Put, $"/api/users/{userId}/alarm-devices",
             new { device_ids = ids.Distinct().ToArray() }, "闹钟权限已更新", ct);
+
+    public Task<ApiActionResult> DeleteListAsync(string id, CancellationToken ct = default)
+        => SendJsonAsync(HttpMethod.Delete, $"/api/lists/{Uri.EscapeDataString(id)}", null, "歌单已删除", ct);
 
     public Task<ApiActionResult> SetListManagersAsync(string id, IEnumerable<long> userIds, CancellationToken ct = default)
         => SendJsonAsync(HttpMethod.Put, $"/api/lists/{Uri.EscapeDataString(id)}/managers",

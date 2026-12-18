@@ -69,6 +69,18 @@
 | `GET /api/observer` | 监听状态 |
 | `GET /api/live` | 实时事件（SSE）：`hello` 全量，`flow` 一条点歌的变化（从网页送来的带 `by`，点歌设备的名字），`pulse` 一次监听 |
 
+### 传声
+
+把一段录音播到一台或几台音箱上：正在放的歌先停下，播完从断点接着放。需要能控制音箱的账号。原生客户端用同名的 `/api/client/v1/announce`。
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/announce` | 能播的音箱 `speakers`（`id`、`name`、`playing`、`stereo`）和最长秒数 `max_seconds`；`unavailable` 不为空时用不了，内容是原因 |
+| `POST /api/announce?device=<id>&device=<id>&volume=0&chime=1` | 请求体是 WAV（`audio/wav`，16 位或浮点，单双声道，8–96 kHz，最长 60 秒、12 MB）。`volume` 为 0 时跟随音箱，其他值播完还原；`chime=1` 先响两声提示音。返回 202 和任务 |
+| `GET /api/announce/{id}` · `DELETE /api/announce/{id}` | 看每台播到哪一步；停止 |
+
+任务为 `{"id","done","length_ms","targets":[{"device_id","name","state","detail","resumed"}]}`。`state` 依次是 `waiting`、`playing`、`done`，或 `failed`（原因在 `detail`）、`cancelled`；`resumed` 表示已经接着放原来的歌。
+
 ## 曲库与音源
 
 | 接口 | 说明 |
@@ -170,6 +182,42 @@
 | `list.sync_failed` | `id`、`list`、`source`、`reason` |
 
 通用 Webhook 以 2xx 为成功。机器人按平台回执判断成功并显示拒绝原因。后台投递遇到临时错误会按 2 秒、10 秒、30 秒的间隔重试，并参考平台返回的 `Retry-After`。队列与最近记录保存在内存中。消息只包含订阅事件的内容，不带音频地址或登录信息。
+
+## 推送音频
+
+让别的程序把一个音频网址推到音箱上播，用法和 Home Assistant 示例见[使用说明](usage.md#推送音频)。默认关闭，关闭时下面带令牌的接口返回 404。令牌写在请求头 `Authorization: Bearer tfpush_…`，它打不开别的接口，登录后的会话也不能代替它。
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/push/speakers` | 允许推到的音箱 |
+| `POST /api/push` | 推一个网址，返回 202 |
+| `GET /api/push/jobs/{id}` · `DELETE /api/push/jobs/{id}` | 看插播播到哪一步；停止 |
+| `GET·PUT /api/push/settings` | 设置（管理员）：`enabled`、`speakers`（音箱 ID，空为全部）、`max_volume`（插播音量上限，0 不限）、`quiet_from`、`quiet_to`（如 `23:00`、`07:00`，都留空是没有免打扰）、`hosts`（允许的内网 `地址:端口`，最多 20 个） |
+| `POST /api/push/settings/token` | 换新令牌（管理员），只返回这一次，旧的立即失效 |
+
+`POST /api/push` 的请求体：
+
+| 字段 | 说明 |
+| --- | --- |
+| `speakers` | 音箱的名字或 ID，一台或几台 |
+| `url` | `http://` 或 `https://` 的音频地址 |
+| `title` | 标题，可不填，最多 100 字 |
+| `mode` | 必填。`interrupt` 插播，播完接着放原来的歌，最长 3 分钟、8 MB，支持 MP3 和 WAV（其他格式要用带 ffmpeg 的镜像）；`play` 像放歌一样从头播到尾，不限长度 |
+| `volume` | 只用于 `interrupt`，1–100，播完还原；不填跟随音箱。超过音量上限时按上限播；不填而音箱当时比上限响，也降到上限 |
+
+`interrupt` 返回的任务格式和[传声](#传声)相同。`play` 返回 `{"targets":[{"device_id","name","run_id","error","note"}],"duration_ms"}`，音箱可能放不了这个格式时写在 `note`。
+
+| 状态码 | `error` | 原因 |
+| --- | --- | --- |
+| 400 | `bad_mode`、`bad_volume`、`bad_title`、`bad_url` | 字段不对，`message` 里写了怎么改 |
+| 401 | `unauthorized` | 令牌不对 |
+| 403 | `private_address` | 内网地址还没加进允许的内网地址 |
+| 404 | `no_device` | 没有这台音箱，或没有允许推到它 |
+| 409 | `quiet_hours` | 现在是免打扰时段 |
+| 413 | `too_big`、`too_long` | 插播超过 8 MB 或 3 分钟 |
+| 415 | `not_audio`、`format` | 给的不是音频，或格式放不了 |
+| 429 | `too_many` | 每分钟最多 30 次 |
+| 502 | `fetch` | 连不上音频地址，或对方没给音频 |
 
 ## AI 问答（实验性）
 

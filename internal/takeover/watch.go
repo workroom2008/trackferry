@@ -56,7 +56,11 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 		defer x.Stop()
 		ended = x.C
 	}
-	limit := time.NewTimer(tm.MaxWatch)
+	most := tm.MaxWatch
+	if t.Endless {
+		most *= 8
+	}
+	limit := time.NewTimer(most)
 	defer limit.Stop()
 
 	base := r.req.StartAt             // played before anchor
@@ -300,6 +304,68 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 		}
 	}()
 
+	clips := r.req.clips
+	if t.Duration > 0 {
+		clips = nil // a test tone is over in a moment; what is announced comes after it
+	}
+	// announce interrupts the song for an announcement and goes on from where it was.
+	// goOn is false when the watch is over.
+	announce := func(x interjection) (goOn bool) {
+		if x.ctx.Err() != nil {
+			x.done <- aired{err: ErrClipCancelled}
+			return true
+		}
+		// A pause or Xiao AI's own reply just heard counts even before a status read shows it.
+		was, waiting := sounding && !byUser && !yield, !sounding && !talkedUntil.IsZero() && !byUser && !yield
+		pause(e.now())
+		r.phase, r.elapsed, r.held = phaseTalking, base, true
+		r.elapsedAt = e.now()
+		r.step(StepClip, true, "停在 "+minutes(base))
+		r.publishClock()
+		// Replaced only by a newer run, which restores the stored volume itself; a stop leaves it to us.
+		res, later, err := e.air(r.ctx, r.req.DeviceID, r.req.Hardware, x, heard, func() bool { return r.ctx.Err() != nil && context.Cause(r.ctx) != errStopped })
+		if r.ctx.Err() != nil {
+			x.done <- aired{res, runEnded(r.ctx)}
+			return true // the loop sees why
+		}
+		silent, foreign, lastOK, lastPos, moved, still = 0, 0, e.now(), -1, false, 0
+		soon, talkedUntil = true, time.Time{}
+		stay := func() { // the announcement took the song's place: only a new push brings it back
+			sought, deaf = true, true
+			setCut(true)
+			r.phase = phasePaused
+		}
+		switch {
+		case later.Control == "stop":
+			x.done <- aired{res, err}
+			over(StepStopped, "说了停止")
+			return false
+		case later.Control == "pause", later.Stop:
+			byUser = true
+			stay()
+		case later.Control != "" && later.Control != "resume", later.Audio:
+			yield = true
+		case was || waiting:
+			if !again() {
+				x.done <- aired{res, err}
+				if r.ctx.Err() == nil {
+					over(StepStopped, "没能接着放")
+					return false
+				}
+				return true
+			}
+			resumes-- // the limit is for conversations
+			res.Resumed = true
+			r.elapsed, r.held = at(), false
+			r.elapsedAt = e.now()
+			r.publishClock()
+		default:
+			stay()
+		}
+		x.done <- aired{res, err}
+		return true
+	}
+
 	timer := time.NewTimer(tm.Look)
 	defer timer.Stop()
 	r.phase = phasePlaying
@@ -357,6 +423,11 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 			stop()
 			cancel()
 			soon = true
+			continue
+		case x := <-clips:
+			if !announce(x) {
+				return
+			}
 			continue
 		case h := <-heard:
 			soon, silently = h.Button, h.Button

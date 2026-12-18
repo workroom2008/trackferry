@@ -12,11 +12,20 @@ import (
 	"trackferry/internal/store"
 )
 
-var ErrPlaylistCreate = errors.New("这个曲库不支持创建歌单")
+var (
+	ErrPlaylistCreate = errors.New("这个曲库不支持创建歌单")
+	ErrPlaylistDelete = errors.New("这个曲库不支持删除歌单")
+)
 
 // PlaylistCreator is an optional capability of a library server.
 type PlaylistCreator interface {
 	CreatePlaylist(ctx context.Context, name string, cover []byte) (id string, err error)
+}
+
+// PlaylistDeleter is an optional capability of a library server: deleting one of its playlists
+// there. The songs stay in the library.
+type PlaylistDeleter interface {
+	DeletePlaylist(ctx context.Context, id string) error
 }
 
 // Scanner 是曲库服务器的可选能力：通知服务器立即扫描新增音频文件。

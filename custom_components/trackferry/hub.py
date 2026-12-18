@@ -15,7 +15,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util import dt as dt_util
 
 from .client import AuthError, Event, SchemaError, TrackFerryClient, TrackFerryError
-from .const import CONF_LINKS, DOMAIN, RETRY_SECONDS
+from .const import CONF_EXCLUDED, CONF_LINKS, DOMAIN, RETRY_SECONDS
 
 _LOGGER = logging.getLogger(__name__)
 LYRICS_KEPT = 16
@@ -40,12 +40,17 @@ class Hub:
         self.entry = entry
         self.client = client
         self.connected = False
+        self.known: dict[str, dict[str, Any]] = {}  # all of the service, also those not wanted here
         self.speakers: dict[str, dict[str, Any]] = {}
         self._instance: str | None = None
         self._seq = -1
         self._offset = timedelta()
         self._problem: str | None = None
         self._lyrics: OrderedDict[tuple, dict[str, Any]] = OrderedDict()
+
+    @property
+    def excluded(self) -> set[str]:
+        return set(self.entry.options.get(CONF_EXCLUDED, []))
 
     @property
     def signal(self) -> str:
@@ -59,7 +64,7 @@ class Hub:
         """The existing entity of the same speaker: the stored choice, else the matching device id."""
         links = self.entry.options.get(CONF_LINKS, {})
         return links[speaker_id] if speaker_id in links else matching_entity(
-            self.hass, self.speakers.get(speaker_id) or {})
+            self.hass, self.known.get(speaker_id) or {})
 
     def linked_device(self, speaker_id: str) -> dr.DeviceEntry | None:
         linked = self.linked_entity(speaker_id)
@@ -88,7 +93,9 @@ class Hub:
             row = data.get("speaker")
             if not isinstance(row, dict) or not row.get("speaker_id"):
                 return
-            speakers = {**self.speakers, str(row["speaker_id"]): row}
+            speakers = {**self.known, str(row["speaker_id"]): row}
+        self.known = speakers
+        speakers = {key: row for key, row in speakers.items() if key not in self.excluded}
         added = [key for key in speakers if key not in self.speakers]
         self.speakers = speakers
         self.connected = True

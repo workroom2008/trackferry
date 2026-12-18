@@ -1,3 +1,4 @@
+using TrackFerry.Desktop.Controls;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -114,7 +115,11 @@ public sealed partial class SettingsPage : Page
     }
 
     private void OnExternalThemeChanged(object? sender, ThemePreset preset)
-        => DispatcherQueue.TryEnqueue(SyncThemeControlsFromManager);
+        => DispatcherQueue.TryEnqueue(() =>
+        {
+            SyncThemeControlsFromManager();
+            PushAudioSettings.RefreshTheme();
+        });
 
     private void OnExternalBackdropChanged(object? sender, WindowBackdropPreference backdrop)
         => DispatcherQueue.TryEnqueue(SyncThemeControlsFromManager);
@@ -533,6 +538,7 @@ public sealed partial class SettingsPage : Page
         {
             return;
         }
+        _ = PushAudioSettings.LoadAsync();
         var snap = await _services.ApiClient.GetServerSettingsAsync();
         _lastSnap = snap;
         var palette = _services.ThemeManager.CurrentPalette;
@@ -1266,6 +1272,7 @@ public sealed partial class SettingsPage : Page
     {
         var dlg = new ContentDialog
         {
+            RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
             Title = $"自定义角标：{srv.Name}",
             Content = "可选择一张 PNG / JPG / WebP 小图（建议 ≤ 64KB）作为该服务器的专属角标，或恢复为默认角标。",
             PrimaryButtonText = "选择图片上传",
@@ -1672,6 +1679,7 @@ public sealed partial class SettingsPage : Page
         picker.SelectedIndex = 0;
         var dlg = new ContentDialog
         {
+            RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
             Title = $"发现 {list.Count} 台飞牛音乐服务",
             Content = picker,
             PrimaryButtonText = "填入地址",
@@ -1944,6 +1952,7 @@ public sealed partial class SettingsPage : Page
 
         var dlg = new ContentDialog
         {
+            RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
             Title = "小米账号扫码登录",
             Content = body,
             CloseButtonText = "取消",
@@ -1998,6 +2007,7 @@ public sealed partial class SettingsPage : Page
 
         var dlg = new ContentDialog
         {
+            RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
             Title = "小米账号密码登录",
             Content = panel,
             PrimaryButtonText = "登录",
@@ -2037,6 +2047,7 @@ public sealed partial class SettingsPage : Page
 
             var stepDlg = new ContentDialog
             {
+                RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
                 Title = st.State == "need_captcha" ? "请输入图形验证码" : "小米账号二次验证",
                 Content = stepPanel,
                 PrimaryButtonText = "提交",
@@ -2173,6 +2184,7 @@ public sealed partial class SettingsPage : Page
         panel.Children.Add(status);
         var dlg = new ContentDialog
         {
+            RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
             Title = "用手机流量试一下", Content = panel, PrimaryButtonText = "仍然保存", CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot
         };
@@ -2327,7 +2339,7 @@ public sealed partial class SettingsPage : Page
         });
         panel.Children.Add(urlBox);
 
-        var dlg = new ContentDialog { Title = "网易云扫码登录", Content = panel, CloseButtonText = "关闭", XamlRoot = XamlRoot };
+        var dlg = new ContentDialog { RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner, Title = "网易云扫码登录", Content = panel, CloseButtonText = "关闭", XamlRoot = XamlRoot };
         _ = Task.Run(async () =>
         {
             while (!cts.Token.IsCancellationRequested)
@@ -2359,6 +2371,7 @@ public sealed partial class SettingsPage : Page
         var box = new TextBox { Header = "粘贴网易云 Cookie（含 MUSIC_U）", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 90, MinWidth = 380 };
         var dlg = new ContentDialog
         {
+            RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
             Title = "网易云 Cookie 登录",
             Content = box,
             PrimaryButtonText = "登录",
@@ -2561,6 +2574,7 @@ public sealed partial class SettingsPage : Page
         var message = new TextBlock { Text = "按下新的组合键，例如 Ctrl + Shift + J", TextWrapping = TextWrapping.Wrap };
         var dialog = new ContentDialog
         {
+            RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
             Title = title,
             XamlRoot = XamlRoot,
             Content = new StackPanel { Spacing = 18, Children = { preview, message } },
@@ -2643,6 +2657,8 @@ public sealed partial class SettingsPage : Page
         if (conflicts is { Count: > 0 })
             HotkeyConflictText.Text = $"{string.Join("、", conflicts)} 已被其他程序占用，点击对应按键可重新设置。";
     }
+
+    private void OnPushAudioSummary(string text) => PushAudioSummaryText.Text = text;
 
     private async void OnHaEnabledToggled(object sender, RoutedEventArgs e)
     {
@@ -2733,6 +2749,7 @@ public sealed partial class SettingsPage : Page
         body.Children.Add(previewOut);
         var dlg = new ContentDialog
         {
+            RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
             Title = $"消息模板编辑与预览（{provider}）",
             Content = body,
             PrimaryButtonText = "应用此事件模板",
@@ -3116,6 +3133,7 @@ public sealed partial class SettingsPage : Page
 
         var dlg = new ContentDialog
         {
+            RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
             Title = "确认导入配置备份",
             Content = new ScrollViewer { MaxHeight = 420, Content = panel },
             PrimaryButtonText = "立即恢复",
@@ -3318,6 +3336,7 @@ public sealed partial class SettingsPage : Page
         var pwdBox = new PasswordBox { Header = "TrackFerry 管理员密码", PlaceholderText = "输入管理员密码以解锁服务端管理设置" };
         var dlg = new ContentDialog
         {
+            RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
             Title = "管理员会话登录",
             Content = pwdBox,
             PrimaryButtonText = "登录",
@@ -3580,6 +3599,7 @@ public sealed partial class SettingsPage : Page
         {
             var dlg = new ContentDialog
             {
+                RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink, BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
                 Title = title,
                 Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
                 PrimaryButtonText = "确定",

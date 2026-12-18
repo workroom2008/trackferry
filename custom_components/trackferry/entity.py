@@ -1,8 +1,8 @@
 """Base of the TrackFerry entities."""
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar
 
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
@@ -13,6 +13,8 @@ from homeassistant.helpers.entity import Entity
 from .client import ControlError, TrackFerryError
 from .const import DOMAIN
 from .hub import Hub
+
+T = TypeVar("T")
 
 
 class SpeakerEntity(Entity):
@@ -43,13 +45,17 @@ class SpeakerEntity(Entity):
     def can(self, action: str) -> bool:
         return action in (self.speaker.get("controls") or [])
 
-    async def control(self, action: str, **values: Any) -> None:
+    async def ask(self, request: Awaitable[T]) -> T:
+        """Send something to the service and tell people why it was not done."""
         try:
-            await self.hub.client.control(self.speaker_id, action, **values)
+            return await request
         except ControlError as err:
             raise HomeAssistantError(f"音箱没有完成操作：{err}") from err
         except TrackFerryError as err:
             raise HomeAssistantError("TrackFerry 暂时不可用") from err
+
+    async def control(self, action: str, **values: Any) -> None:
+        await self.ask(self.hub.client.control(self.speaker_id, action, **values))
 
     async def async_added_to_hass(self) -> None:
         self.async_on_remove(async_dispatcher_connect(self.hass, self.hub.signal, self._updated))
